@@ -27,6 +27,21 @@ function extractConditions(xml: string) {
   return conditions
 }
 
+function cellToValue(v: any): any {
+  if (v == null) return ''
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v
+  if (v instanceof Date) return v.toISOString()
+  if (typeof v === 'object') {
+    if ('result' in v) return cellToValue(v.result)
+    if ('text' in v) return v.text
+    if ('richText' in v && Array.isArray(v.richText)) {
+      return v.richText.map((t: any) => t.text || '').join('')
+    }
+    if ('sharedFormula' in v) return ''
+  }
+  return String(v)
+}
+
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
@@ -61,7 +76,6 @@ async function parseFile(id: number) {
 
     const buf = Buffer.from(new Uint8Array(file.data))
 
-    // 防止重复
     const existing = await prisma.excelSheet.count({ where: { fileId: id } })
     if (existing > 0) {
       await prisma.excelFile.update({ where: { id }, data: { parsed: true, parseStatus: 'done' } })
@@ -94,10 +108,10 @@ async function parseFile(id: number) {
       console.warn('元数据解析失败', e)
     }
 
-    // 2) ExcelJS 流式读行，关掉 sharedStrings/styles 缓存
+    // 2) ExcelJS 流式读行
     const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buf), {
       entries: 'emit',
-      sharedStrings: 'ignore',
+      sharedStrings: 'cache',
       worksheets: 'emit',
       styles: 'ignore',
     })
@@ -138,17 +152,7 @@ async function parseFile(id: number) {
         let maxCol = 0
         row.eachCell({ includeEmpty: true }, (cell: any, colNumber: number) => {
           maxCol = Math.max(maxCol, colNumber)
-          const v = cell.value
-          let val: any = ''
-          if (v && typeof v === 'object') {
-            if ('result' in v) val = v.result ?? ''
-            else if ('text' in v) val = v.text ?? ''
-            else if (v instanceof Date) val = v.toISOString()
-            else val = ''
-          } else {
-            val = v ?? ''
-          }
-          obj[`col_${colNumber - 1}`] = val
+          obj[`col_${colNumber - 1}`] = cellToValue(cell.value)
         })
 
         if (rowIndex === 0) {
