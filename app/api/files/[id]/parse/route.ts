@@ -65,27 +65,27 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     for (let si = 0; si < wb.SheetNames.length; si++) {
       const sheetName = wb.SheetNames[si]
       const ws: any = wb.Sheets[sheetName]
-      if (!ws || !ws['!ref']) continue
+      if (!ws) continue
 
-      const range = XLSX.utils.decode_range(ws['!ref'])
-      const rows: any[] = []
-      let headers: string[] = []
+      const aoa: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true })
+      if (!aoa.length) continue
 
-      for (let R = range.s.r; R <= range.e.r; R++) {
-        const rowObj: Record<string, any> = {}
-        for (let C = range.s.c; C <= range.e.c; C++) {
-          const cell = ws[XLSX.utils.encode_cell({ r: R, c: C })]
-          const v = cell ? (cell.v ?? '') : ''
-          rowObj[`col_${C}`] = v
-        }
-        if (R === range.s.r) {
-          headers = Object.keys(rowObj).map(k => rowObj[k] == null || rowObj[k] === '' ? `列${Number(k.split('_')[1]) + 1}` : String(rowObj[k]))
-        } else {
-          if (Object.values(rowObj).some(v => String(v ?? '').trim() !== '')) rows.push(rowObj)
-        }
-      }
-
+      const headers = aoa[0].map((h, idx) => {
+        const v = String(h ?? '').trim()
+        return v || `列${idx + 1}`
+      })
       const columns = headers.map((label, idx) => ({ key: `col_${idx}`, label }))
+
+      const rows: any[] = []
+      for (let r = 1; r < aoa.length; r++) {
+        const line = aoa[r]
+        if (!line || !line.some(v => String(v ?? '').trim() !== '')) continue
+        const obj: Record<string, any> = {}
+        columns.forEach((c, idx) => {
+          obj[c.key] = line[idx] ?? ''
+        })
+        rows.push(obj)
+      }
 
       const merges: string[] = []
       ;(ws['!merges'] || []).forEach((m: any) => {
