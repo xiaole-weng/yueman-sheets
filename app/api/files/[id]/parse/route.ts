@@ -30,24 +30,45 @@ function extractConditions(xml: string) {
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
+
   const file = await prisma.excelFile.findUnique({ where: { id } })
   if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
   if (!file.data) return Response.json({ error: '缺少原文件' }, { status: 400 })
 
-  await prisma.excelFile.update({ where: { id }, data: { parseStatus: 'parsing', parseError: null } })
-
-  // 防止重复解析
-  const existing = await prisma.excelSheet.count({ where: { fileId: id } })
-  if (existing > 0) {
-    await prisma.excelFile.update({ where: { id }, data: { parsed: true, parseStatus: 'done' } })
-    return Response.json({ ok: true, alreadyParsed: true })
+  if (file.parseStatus === 'parsing' || file.parseStatus === 'done') {
+    return Response.json({ ok: true, status: file.parseStatus })
   }
 
+  await prisma.excelFile.update({
+    where: { id },
+    data: { parseStatus: 'parsing', parseError: null },
+  })
+
+  setImmediate(() => {
+    parseFile(id).catch(e => {
+      console.error('parse background error:', e)
+    })
+  })
+
+  return Response.json({ ok: true, status: 'parsing' })
+}
+
+async function parseFile(id: number) {
   try {
+    const file = await prisma.excelFile.findUnique({ where: { id } })
+    if (!file || !file.data) throw new Error('缺少原文件')
+
     const buf = Buffer.from(new Uint8Array(file.data))
 
-    // 1) JSZip 只读元数据
+    // 防止重复
+    const existing = await prisma.excelSheet.count({ where: { fileId: id } })
+    if (existing > 0) {
+      await prisma.excelFile.update({ where: { id }, data: { parsed: true, parseStatus: 'done' } })
+      return
+    }
+
+    // 1) JSZip 读元数据
     let sheetMeta: Record<string, { merges: string[]; colWidths: Record<string, number>; conditions: any[] }> = {}
     try {
       const zip = await JSZip.loadAsync(buf)
@@ -73,7 +94,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       console.warn('元数据解析失败', e)
     }
 
-    // 2) ExcelJS 流式读行
+    // 2) ExcelJS 流式读行，关掉 sharedStrings/styles 缓存
     const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buf), {
       entries: 'emit',
       sharedStrings: 'ignore',
@@ -82,7 +103,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     })
 
     let sheetIdx = 0
-    const result: any[] = []
 
     for await (const worksheet of reader) {
       const sheetName = (worksheet as any).name || `Sheet${sheetIdx + 1}`
@@ -149,15 +169,15 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       }
 
       await flush()
-      result.push({ sheet: sheetName, rows: rowIndex - 1 })
       sheetIdx++
     }
 
     await prisma.excelFile.update({ where: { id }, data: { parsed: true, parseStatus: 'done' } })
-    return Response.json({ ok: true, result })
   } catch (e: any) {
     console.error('parse error:', e)
-    await prisma.excelFile.update({ where: { id }, data: { parseStatus: 'error', parseError: e?.message || '解析失败' } })
-    return Response.json({ error: e?.message || '解析失败' }, { status: 500 })
+    await prisma.excelFile.update({
+      where: { id },
+      data: { parseStatus: 'error', parseError: e?.message || '解析失败' },
+    })
   }
 }
