@@ -1,9 +1,32 @@
 import { NextRequest } from 'next/server'
-import ExcelJS from 'exceljs'
+import * as XLSX from 'xlsx'
+import JSZip from 'jszip'
 import { prisma } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
-const MAX_PARSE_SIZE = 10 * 1024 * 1024 // 10MB
+const MAX_PARSE_SIZE = 10 * 1024 * 1024
+
+function extractConditionsFromXml(xml: string) {
+  const conditions: any[] = []
+  const cfRegex = /<conditionalFormatting[^>]*sqref="([^"]+)"[^>]*>([\s\S]*?)<\/conditionalFormatting>/g
+  let m
+  while ((m = cfRegex.exec(xml))) {
+    const ref = m[1]
+    const body = m[2]
+    const ruleRegex = /<cfRule[^>]*type="([^"]+)"[^>]*>([\s\S]*?)<\/cfRule>/g
+    let r
+    while ((r = ruleRegex.exec(body))) {
+      const type = r[1]
+      const ruleBody = r[2]
+      const formulas: string[] = []
+      const fRegex = /<formula>([\s\S]*?)<\/formula>/g
+      let f
+      while ((f = fRegex.exec(ruleBody))) formulas.push(f[1])
+      conditions.push({ ref, type, formulae: formulas })
+    }
+  }
+  return conditions
+}
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   try {
@@ -11,99 +34,78 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const id = Number(params.id)
 
     const file = await prisma.excelFile.findUnique({ where: { id } })
-    if (!file || file.deletedAt) {
-      return Response.json({ error: '不存在' }, { status: 404 })
-    }
-    if (user.role === 'user' && file.ownerId !== user.id) {
-      return Response.json({ error: '无权限' }, { status: 403 })
-    }
-    if (!file.data) {
-      return Response.json({ error: '缺少原文件' }, { status: 400 })
-    }
-    if (file.size > MAX_PARSE_SIZE) {
-      return Response.json(
-        { error: '文件超过 10MB，不支持在线解析，请下载后用本地 Excel 打开' },
-        { status: 400 }
-      )
-    }
+    if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
+    if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
+    if (!file.data) return Response.json({ error: '缺少原文件' }, { status: 400 })
+    if (file.size > MAX_PARSE_SIZE) return Response.json({ error: '文件超过 10MB，不支持在线解析' }, { status: 400 })
 
-    // 防止重复解析
     const existing = await prisma.excelSheet.count({ where: { fileId: file.id } })
     if (existing > 0) {
       await prisma.excelFile.update({ where: { id }, data: { parsed: true } })
       return Response.json({ ok: true, alreadyParsed: true })
     }
 
-    const wb = new ExcelJS.Workbook()
     const buf = Buffer.from(new Uint8Array(file.data))
-    await wb.xlsx.load(buf as any)
+    const wb = XLSX.read(buf, { type: 'buffer', dense: true, cellFormula: false, cellHTML: false })
+
+    let conditions: any[] = []
+    try {
+      const zip = await JSZip.loadAsync(buf)
+      const sheetFile = Object.keys(zip.files).find(p => /^xl\/worksheets\/sheet1\.xml$/.test(p))
+      if (sheetFile) {
+        const xml = await zip.files[sheetFile].async('string')
+        conditions = extractConditionsFromXml(xml)
+      }
+    } catch (e) {
+      console.warn('条件格式 XML 解析失败:', e)
+    }
 
     const result: any[] = []
 
-    for (let si = 0; si < wb.worksheets.length; si++) {
-      const ws = wb.worksheets[si]
-      const rowCount = ws.rowCount
-      const colCount = ws.columnCount
+    for (let si = 0; si < wb.SheetNames.length; si++) {
+      const sheetName = wb.SheetNames[si]
+      const ws: any = wb.Sheets[sheetName]
+      if (!ws || !ws['!ref']) continue
 
-      const headers: string[] = []
-      const headerRow = ws.getRow(1)
-      for (let c = 1; c <= colCount; c++) {
-        const v = headerRow.getCell(c).value
-        headers.push(v == null ? `列${c}` : String(v))
+      const range = XLSX.utils.decode_range(ws['!ref'])
+      const rows: any[] = []
+      let headers: string[] = []
+
+      for (let R = range.s.r; R <= range.e.r; R++) {
+        const rowObj: Record<string, any> = {}
+        for (let C = range.s.c; C <= range.e.c; C++) {
+          const cell = ws[XLSX.utils.encode_cell({ r: R, c: C })]
+          const v = cell ? (cell.v ?? '') : ''
+          rowObj[`col_${C}`] = v
+        }
+        if (R === range.s.r) {
+          headers = Object.keys(rowObj).map(k => rowObj[k] == null || rowObj[k] === '' ? `列${Number(k.split('_')[1]) + 1}` : String(rowObj[k]))
+        } else {
+          if (Object.values(rowObj).some(v => String(v ?? '').trim() !== '')) rows.push(rowObj)
+        }
       }
+
       const columns = headers.map((label, idx) => ({ key: `col_${idx}`, label }))
 
-      const rows: any[] = []
-      for (let r = 2; r <= rowCount; r++) {
-        const row = ws.getRow(r)
-        const obj: Record<string, any> = {}
-        for (let c = 1; c <= colCount; c++) {
-          const v = row.getCell(c).value
-          if (v && typeof v === 'object' && 'result' in (v as any)) {
-            obj[`col_${c - 1}`] = (v as any).result ?? ''
-          } else if (v && typeof v === 'object' && 'text' in (v as any)) {
-            obj[`col_${c - 1}`] = (v as any).text ?? ''
-          } else {
-            obj[`col_${c - 1}`] = v ?? ''
-          }
-        }
-        if (Object.values(obj).some(x => String(x ?? '').trim() !== '')) {
-          rows.push(obj)
-        }
-      }
-
       const merges: string[] = []
-      ;(ws as any).model?.merges?.forEach((m: string) => merges.push(m))
-
-      const colWidths: Record<string, number> = {}
-      for (let c = 1; c <= colCount; c++) {
-        const w = ws.getColumn(c).width
-        if (w) colWidths[`col_${c - 1}`] = w
-      }
-
-      const conditions: any[] = []
-      ;(ws as any).conditionalFormattings?.forEach((cf: any) => {
-        (cf.rules || []).forEach((rule: any) => {
-          conditions.push({
-            ref: cf.ref,
-            type: rule.type,
-            formulae: rule.formulae,
-            style: rule.style,
-          })
-        })
+      ;(ws['!merges'] || []).forEach((m: any) => {
+        merges.push(XLSX.utils.encode_range(m))
       })
 
-      const autoFilter = (ws as any).autoFilter ? { ref: (ws as any).autoFilter } : null
+      const colWidths: Record<string, number> = {}
+      ;(ws['!cols'] || []).forEach((c: any, idx: number) => {
+        if (c && c.wch) colWidths[`col_${idx}`] = c.wch
+      })
 
       const sheet = await prisma.excelSheet.create({
         data: {
           fileId: file.id,
-          name: ws.name,
+          name: sheetName,
           columns,
           merges,
           colWidths,
-          conditions,
-          autoFilter,
+          conditions: si === 0 ? conditions : [],
+          autoFilter: ws['!autofilter'] ? { ref: ws['!autofilter'].ref } : null,
           sortOrder: si,
         },
       })
@@ -116,7 +118,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         }
       }
 
-      result.push({ sheet: ws.name, rows: data.length })
+      result.push({ sheet: sheetName, rows: data.length })
     }
 
     await prisma.excelFile.update({ where: { id }, data: { parsed: true } })
