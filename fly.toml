@@ -6,6 +6,7 @@ primary_region = 'sin'
 
 [env]
   TZ = 'Asia/Shanghai'
+  NODE_OPTIONS = '--max-old-space-size=3072'
 
 [http_service]
   internal_port = 3000
@@ -15,6 +16,6 @@ primary_region = 'sin'
   min_machines_running = 1
 
 [[vm]]
-  memory = '2gb'
+  memory = '4gb'
   cpu_kind = 'shared'
-  cpus = 1
+  cpus = 2
