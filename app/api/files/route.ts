@@ -7,8 +7,13 @@ export async function GET() {
   const where: any = { deletedAt: null }
   if (user.role === 'user') where.ownerId = user.id
   const files = await prisma.excelFile.findMany({
-    where, orderBy: { createdAt: 'desc' },
-    include: { sheets: { select: { id: true, name: true } } },
+    where,
+    orderBy: { createdAt: 'desc' },
+    select: {
+      id: true, fileName: true, fileType: true, size: true,
+      parsed: true, parseStatus: true, parseError: true, createdAt: true,
+      sheets: { select: { id: true, name: true } },
+    },
   })
   return Response.json({ files })
 }
@@ -18,9 +23,11 @@ export async function POST(req: NextRequest) {
   const form = await req.formData()
   const file = form.get('file') as File
   if (!file) return Response.json({ error: '未选择文件' }, { status: 400 })
+
   const buf = Buffer.from(await file.arrayBuffer())
   const lower = file.name.toLowerCase()
   const isXlsx = lower.endsWith('.xlsx') || lower.endsWith('.xls')
+
   const excelFile = await prisma.excelFile.create({
     data: {
       ownerId: user.id,
@@ -28,7 +35,10 @@ export async function POST(req: NextRequest) {
       fileType: isXlsx ? 'xlsx' : 'archive',
       size: buf.length,
       data: buf,
+      parsed: false,
+      parseStatus: isXlsx ? 'pending' : 'done',
     },
   })
-  return Response.json({ ok: true, fileId: excelFile.id })
+
+  return Response.json({ ok: true, fileId: excelFile.id, parseStatus: excelFile.parseStatus })
 }

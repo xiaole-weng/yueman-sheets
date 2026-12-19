@@ -24,14 +24,9 @@ export default function FilesPage() {
       const data = await res.json()
       if (!res.ok) return alert(data.error || '上传失败')
 
-      if (data.fileId && (file.name.toLowerCase().endsWith('.xlsx') || file.name.toLowerCase().endsWith('.xls'))) {
-        setMsg('上传成功，正在解析…')
-        const pRes = await fetch(`/api/files/${data.fileId}/parse`, { method: 'POST' })
-        const pData = await pRes.json()
-        if (!pRes.ok) alert(pData.error || '解析失败')
-        else setMsg('解析完成')
-      } else {
-        setMsg('上传成功')
+      setMsg('上传成功，正在解析…')
+      if (data.parseStatus === 'pending') {
+        fetch(`/api/files/${data.fileId}/parse`, { method: 'POST' })
       }
       await load()
     } catch (err: any) {
@@ -56,7 +51,12 @@ export default function FilesPage() {
       <ul className="space-y-2">
         {files.map(f => (
           <li key={f.id} className="border rounded p-3 bg-white flex items-center justify-between">
-            <Link href={`/files/${f.id}`} className="text-blue-600 font-medium">{f.fileName}</Link>
+            <div>
+              <Link href={`/files/${f.id}`} className="text-blue-600 font-medium">{f.fileName}</Link>
+              <div className="text-xs text-gray-500">
+                {f.parseStatus === 'parsing' ? '解析中…' : f.parseStatus === 'error' ? '解析失败' : ''}
+              </div>
+            </div>
             <div className="flex gap-2">
               <a href={`/api/export/${f.id}`} className="text-blue-600 text-sm">导出</a>
               <button onClick={() => del(f.id)} className="text-red-500 text-sm">删除</button>

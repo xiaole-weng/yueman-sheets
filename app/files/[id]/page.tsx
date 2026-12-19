@@ -8,25 +8,24 @@ export default function FileDetailPage() {
   const id = Number(params.id)
   const [file, setFile] = useState<any>(null)
   const [sheetId, setSheetId] = useState<number | null>(null)
-  const [rows, setRows] = useState<any[]>([])
+
+  async function load() {
+    const res = await fetch(`/api/files/${id}`)
+    if (res.ok) {
+      const data = await res.json()
+      setFile(data.file)
+      if (data.file.sheets[0] && !sheetId) setSheetId(data.file.sheets[0].id)
+    }
+  }
 
   useEffect(() => {
-    (async () => {
-      const res = await fetch(`/api/files/${id}`)
-      if (res.ok) {
-        const data = await res.json()
-        setFile(data.file)
-        if (data.file.sheets[0]) setSheetId(data.file.sheets[0].id)
-      }
-    })()
+    load()
+    const timer = setInterval(load, 3000)
+    return () => clearInterval(timer)
   }, [id])
 
-  useEffect(() => {
-    if (!sheetId) return
-    fetch(`/api/rows?sheetId=${sheetId}`).then(r => r.json()).then(d => setRows(d.rows ?? []))
-  }, [sheetId])
-
   if (!file) return <div className="p-6">加载中…</div>
+
   const sheet = file.sheets.find((s: any) => s.id === sheetId)
 
   return (
@@ -35,6 +34,11 @@ export default function FileDetailPage() {
         <h1 className="text-lg font-bold">{file.fileName}</h1>
         <a href={`/api/export/${id}`} className="border rounded px-3 py-1.5 text-sm bg-white">导出 Excel</a>
       </div>
+
+      {file.parseStatus === 'pending' && <div className="text-sm text-gray-500">等待解析…</div>}
+      {file.parseStatus === 'parsing' && <div className="text-sm text-blue-600">正在解析…</div>}
+      {file.parseStatus === 'error' && <div className="text-sm text-red-600">解析失败：{file.parseError}</div>}
+
       <div className="flex gap-1 flex-wrap">
         {file.sheets.map((s: any) => (
           <button key={s.id} onClick={() => setSheetId(s.id)}
@@ -43,12 +47,12 @@ export default function FileDetailPage() {
           </button>
         ))}
       </div>
+
       {sheet && (
         <SheetTable
           sheetId={sheet.id}
           columns={sheet.columns}
           conditions={sheet.conditions || []}
-          initialRows={rows}
           readOnly={false}
         />
       )}

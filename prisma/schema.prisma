@@ -30,6 +30,8 @@ model ExcelFile {
   size      Int      @default(0)
   data      Bytes?
   parsed    Boolean  @default(false)
+  parseStatus String @default("pending") // pending | parsing | done | error
+  parseError String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   deletedAt DateTime?
@@ -55,11 +57,12 @@ model ExcelSheet {
 model ExcelRow {
   id        Int      @id @default(autoincrement())
   sheetId   Int
+  rowIndex  Int      @default(0)
   data      Json
   version   Int      @default(1)
   updatedAt DateTime @updatedAt
   sheet     ExcelSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
-  @@index([sheetId])
+  @@index([sheetId, rowIndex])
 }
 
 model ShareItem {

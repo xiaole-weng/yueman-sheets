@@ -7,7 +7,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const id = Number(params.id)
   const file = await prisma.excelFile.findUnique({
     where: { id },
-    include: { sheets: { orderBy: { sortOrder: 'asc' } } },
+    select: {
+      id: true, ownerId: true, fileName: true, fileType: true, size: true,
+      parsed: true, parseStatus: true, parseError: true, deletedAt: true,
+      sheets: { orderBy: { sortOrder: 'asc' } },
+    },
   })
   if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
