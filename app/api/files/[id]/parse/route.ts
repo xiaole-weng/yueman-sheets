@@ -76,9 +76,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     // 2) ExcelJS 流式读行
     const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buf), {
       entries: 'emit',
-      sharedStrings: 'cache',
+      sharedStrings: 'ignore',
       worksheets: 'emit',
-      styles: 'cache',
+      styles: 'ignore',
     })
 
     let sheetIdx = 0

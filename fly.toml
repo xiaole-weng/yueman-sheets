@@ -6,7 +6,7 @@ primary_region = 'sin'
 
 [env]
   TZ = 'Asia/Shanghai'
-  NODE_OPTIONS = '--max-old-space-size=6144'
+  NODE_OPTIONS = '--max-old-space-size=7000'
 
 [http_service]
   internal_port = 3000
