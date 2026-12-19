@@ -11,8 +11,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
   if (!file.data) return Response.json({ error: '缺少原文件' }, { status: 400 })
 
-  const wb = new ExcelJS.Workbook()
-  await wb.xlsx.load(Buffer.from(file.data))
+    const wb = new ExcelJS.Workbook()
+    const buf = Buffer.from(new Uint8Array(file.data))
+    await wb.xlsx.load(buf as any)
 
   const result: any[] = []
 
