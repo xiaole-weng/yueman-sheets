@@ -56,6 +56,7 @@ export default function FileDetailPage() {
 
       {sheet && (
         <SheetTable
+          key={sheet.id}
           sheetId={sheet.id}
           columns={sheet.columns}
           conditions={sheet.conditions || []}

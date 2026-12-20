@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 type Col = { key: string; label: string }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number }
@@ -26,8 +26,8 @@ export function SheetTable({
   const [offset, setOffset] = useState(0)
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
-  const [filterCol, setFilterCol] = useState('')
-  const [filterVal, setFilterVal] = useState('')
+  const [filters, setFilters] = useState<Record<string, string>>({})
+  const [showYear, setShowYear] = useState(true)
   const PAGE = 200
 
   async function load(off: number) {
@@ -57,29 +57,32 @@ export function SheetTable({
     })
   }
 
-  function rowStyle(row: Row): React.CSSProperties {
-    let style: React.CSSProperties = {}
-    for (const rule of conditions || []) {
-      const f = rule.formulae?.[0]
-      if (!f) continue
-      const m = f.match(/\$?([A-Z]+)\$?\d+\s*=\s*"(.+)"/)
-      if (!m) continue
-      const colIdx = m[1].charCodeAt(0) - 65
-      const key = `col_${colIdx}`
-      if (String(row.data[key] ?? '') === m[2]) {
-        const c = colorForRule(rule)
-        if (c.bg) style = { ...style, backgroundColor: c.bg }
-        if (c.color) style = { ...style, color: c.color }
-      }
+  function cellColor(row: Row, key: string): React.CSSProperties {
+    const v = String(row.data[key] ?? '')
+    if (v === '✅') return { backgroundColor: '#c6efce' }
+    if (v === '❌') return { backgroundColor: '#ffeb9c' }
+    if (v === '🟢') return { color: '#1d4ed8' }
+    if (key === 'col_10') {
+      if (v === '✅') return { backgroundColor: '#c6efce' }
+      if (v === '❌') return { backgroundColor: '#ffeb9c' }
     }
-    return style
+    return {}
+  }
+
+  function displayValue(v: any) {
+    if (!showYear && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) {
+      return v.slice(5)
+    }
+    return v ?? ''
   }
 
   const displayed = useMemo(() => rows.filter(r => {
     if (query && !columns.some(c => String(r.data[c.key] ?? '').includes(query))) return false
-    if (filterCol && filterVal && String(r.data[filterCol] ?? '') !== filterVal) return false
+    for (const [k, fv] of Object.entries(filters)) {
+      if (fv && !String(r.data[k] ?? '').includes(fv)) return false
+    }
     return true
-  }), [rows, query, filterCol, filterVal, columns])
+  }), [rows, query, filters, columns])
 
   return (
     <div className="space-y-2">
@@ -90,42 +93,53 @@ export function SheetTable({
           placeholder="查找…"
           className="border rounded px-2 py-1"
         />
-        <select value={filterCol} onChange={e => setFilterCol(e.target.value)} className="border rounded px-2 py-1">
-          <option value="">筛选列</option>
-          {columns.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
-        </select>
-        <input
-          value={filterVal}
-          onChange={e => setFilterVal(e.target.value)}
-          placeholder="筛选值"
-          className="border rounded px-2 py-1"
-        />
+        <label className="flex items-center gap-1">
+          <input type="checkbox" checked={!showYear} onChange={e => setShowYear(!e.target.checked)} />
+          隐藏年份
+        </label>
         <button disabled={offset === 0 || loading} onClick={() => load(Math.max(0, offset - PAGE))} className="border rounded px-2 py-1">上一页</button>
         <button disabled={offset + PAGE >= total || loading} onClick={() => load(offset + PAGE)} className="border rounded px-2 py-1">下一页</button>
         <span className="text-gray-500">第 {offset + 1} - {Math.min(offset + PAGE, total)} 行 / 共 {total} 行</span>
       </div>
+
       <div className="overflow-auto max-h-[70vh] border bg-white">
-        <table className="min-w-full text-sm">
+        <table className="min-w-full text-sm" style={{ tableLayout: 'auto' }}>
           <thead className="sticky top-0 bg-gray-50 z-10">
             <tr>
               {columns.map(c => (
                 <th key={c.key} className="p-2 border whitespace-nowrap text-left">{c.label}</th>
               ))}
             </tr>
+            <tr>
+              {columns.map(c => (
+                <th key={c.key} className="p-1 border">
+                  <input
+                    value={filters[c.key] || ''}
+                    onChange={e => setFilters(f => ({ ...f, [c.key]: e.target.value }))}
+                    placeholder="筛选"
+                    className="w-full border rounded px-1 py-0.5 text-xs"
+                  />
+                </th>
+              ))}
+            </tr>
           </thead>
           <tbody>
             {displayed.map(r => (
               <tr key={r.id}>
-                {columns.map(c => (
-                  <td key={c.key} className="p-1 border" style={rowStyle(r)}>
-                    <input
-                      disabled={readOnly}
-                      value={r.data[c.key] ?? ''}
-                      onChange={e => saveCell(r, c.key, e.target.value)}
-                      className="w-full bg-transparent outline-none"
-                    />
-                  </td>
-                ))}
+                {columns.map(c => {
+                  const style = cellColor(r, c.key)
+                  return (
+                    <td key={c.key} className="p-1 border" style={style}>
+                      <input
+                        disabled={readOnly}
+                        value={displayValue(r.data[c.key])}
+                        onChange={e => saveCell(r, c.key, e.target.value)}
+                        className="w-full bg-transparent outline-none"
+                        style={{ minWidth: 40 }}
+                      />
+                    </td>
+                  )
+                })}
               </tr>
             ))}
           </tbody>
