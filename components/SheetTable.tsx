@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-type Col = { key: string; label: string }
+type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number }
 
 const ROW_H = 34
@@ -20,11 +20,14 @@ export function SheetTable({
   const [query, setQuery] = useState('')
   const [showYear, setShowYear] = useState(true)
   const [filters, setFilters] = useState<Record<string, Set<string>>>({})
-  const [openCol, setOpenCol] = useState<string | null>(null)
   const [cond, setCond] = useState<{ key: string; op: string; val: string } | null>(null)
+  const [openCol, setOpenCol] = useState<string | null>(null)
+  const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [scrollTop, setScrollTop] = useState(0)
   const [viewH, setViewH] = useState(600)
+  const [selectedRow, setSelectedRow] = useState<number | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
+  const clip = useRef<string>('')
 
   async function loadAll() {
     setLoading(true)
@@ -36,9 +39,7 @@ export function SheetTable({
     setLoading(false)
   }
 
-  useEffect(() => {
-    loadAll()
-  }, [sheetId])
+  useEffect(() => { loadAll() }, [sheetId])
 
   useEffect(() => {
     const el = boxRef.current
@@ -46,7 +47,15 @@ export function SheetTable({
     setViewH(el.clientHeight)
     const onResize = () => setViewH(el.clientHeight)
     window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    const onClick = (e: MouseEvent) => {
+      const t = e.target as HTMLElement
+      if (!t.closest('.sheet-filter-panel')) setOpenCol(null)
+    }
+    document.addEventListener('mousedown', onClick)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('mousedown', onClick)
+    }
   }, [])
 
   function saveCell(row: Row, key: string, value: any) {
@@ -107,14 +116,19 @@ export function SheetTable({
   const end = Math.min(displayed.length - 1, Math.ceil((scrollTop + viewH) / ROW_H) + 8)
   const visible = displayed.slice(start, end + 1)
 
-  function renameCol(key: string, label: string) {
-    const next = cols.map(c => c.key === key ? { ...c, label } : c)
-    setCols(next)
-    fetch(`/api/sheets/${sheetId}`, {
-      method: 'PATCH',
+  async function addColumn() {
+    if (readOnly) return
+    const label = prompt('新列名')
+    if (!label) return
+    const res = await fetch(`/api/sheets/${sheetId}/columns`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ columns: next }),
+      body: JSON.stringify({ label }),
     })
+    if (res.ok) {
+      const d = await res.json()
+      setCols(d.columns)
+    }
   }
 
   async function addRow() {
@@ -132,33 +146,58 @@ export function SheetTable({
     }
   }
 
-  function onPaste(e: React.ClipboardEvent) {
-    if (readOnly) return
-    const text = e.clipboardData.getData('text/plain')
-    if (!text) return
-    e.preventDefault()
-    const grid = text.split('\n').map(l => l.split('\t'))
-    const startIdx = start
-    grid.forEach((line, i) => {
-      const row = rows[startIdx + i]
-      if (!row) return
-      line.forEach((val, j) => {
-        const c = cols[j]
-        if (c) saveCell(row, c.key, val)
-      })
+  function copyRow(row: Row) {
+    clip.current = cols.map(c => String(row.data[c.key] ?? '')).join('\t')
+  }
+
+  function pasteRow(row: Row) {
+    if (!clip.current) return
+    const vals = clip.current.split('\t')
+    vals.forEach((v, i) => {
+      const c = cols[i]
+      if (c) saveCell(row, c.key, v)
     })
   }
 
+  function onKey(e: React.KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedRow != null) {
+      const row = rows.find(r => r.id === selectedRow)
+      if (row) copyRow(row)
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && selectedRow != null) {
+      const row = rows.find(r => r.id === selectedRow)
+      if (row) pasteRow(row)
+    }
+  }
+
+  function startResize(key: string, e: React.MouseEvent) {
+    e.preventDefault()
+    const startX = e.clientX
+    const col = cols.find(c => c.key === key)
+    const startW = col?.width || 100
+    function onMove(ev: MouseEvent) {
+      const w = Math.max(40, startW + ev.clientX - startX)
+      setCols(cs => cs.map(c => c.key === key ? { ...c, width: w } : c))
+    }
+    function onUp() {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" tabIndex={0} onKeyDown={onKey}>
       <div className="flex items-center gap-2 flex-wrap text-sm">
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="查找…" className="border rounded px-2 py-1" />
         <label className="flex items-center gap-1">
           <input type="checkbox" checked={!showYear} onChange={e => setShowYear(!e.target.checked)} />
           隐藏年份
         </label>
-        <button onClick={() => setFilters({})} className="border rounded px-2 py-1">清除筛选</button>
+        <button onClick={() => { setFilters({}); setCond(null) }} className="border rounded px-2 py-1">清除筛选</button>
         {!readOnly && <button onClick={addRow} className="border rounded px-2 py-1">+ 新增行</button>}
+        {!readOnly && <button onClick={addColumn} className="border rounded px-2 py-1">+ 添加列</button>}
         <span className="text-gray-500">共 {displayed.length} 行</span>
         {loading && <span className="text-blue-600">加载中…</span>}
       </div>
@@ -168,67 +207,90 @@ export function SheetTable({
         className="overflow-auto border bg-white"
         style={{ height: '70vh' }}
         onScroll={e => setScrollTop((e.target as HTMLDivElement).scrollTop)}
-        onPaste={onPaste}
       >
         <div style={{ height: totalH + 40, position: 'relative' }}>
-          <table className="min-w-full text-sm" style={{ tableLayout: 'auto' }}>
-            <thead
-              style={{
-                position: 'sticky',
-                top: 0,
-                zIndex: 20,
-                backgroundColor: '#f9fafb',
-              }}
-            >
+          <table className="min-w-full text-sm" style={{ tableLayout: 'fixed', width: cols.reduce((s, c) => s + (c.width || 100), 120) }}>
+            <colgroup>
+              <col style={{ width: 48 }} />
+              {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
+            </colgroup>
+            <thead style={{ position: 'sticky', top: 0, zIndex: 20, backgroundColor: '#f9fafb' }}>
               <tr>
+                <th className="p-2 border text-left">#</th>
                 {cols.map(c => (
-                  <th key={c.key} className="p-2 border whitespace-nowrap text-left relative">
+                  <th key={c.key} className="p-2 border text-left relative">
                     <div className="flex items-center gap-1">
-                      <input
-                        value={c.label}
-                        onChange={e => renameCol(c.key, e.target.value)}
-                        className="border-none bg-transparent outline-none font-medium w-20"
-                      />
+                      <span>{c.label}</span>
                       <button
-                        onClick={() => setOpenCol(openCol === c.key ? null : c.key)}
+                        onClick={() => { setOpenCol(openCol === c.key ? null : c.key); setTab('values') }}
                         className="text-xs text-gray-500 border rounded px-1"
                       >▼</button>
                     </div>
+                    <div
+                      onMouseDown={e => startResize(c.key, e)}
+                      className="absolute right-0 top-0 h-full w-1 cursor-col-resize"
+                    />
                     {openCol === c.key && (
-                      <div className="absolute left-0 top-full z-30 bg-white border rounded shadow p-2 w-56 max-h-72 overflow-auto">
-                        <div className="flex gap-2 mb-2">
-                          <button className="border rounded px-2 py-0.5 text-xs" onClick={() => setRows(rs => [...rs].sort((a, b) => String(a.data[c.key] ?? '').localeCompare(String(b.data[c.key] ?? ''))))}>升序</button>
-                          <button className="border rounded px-2 py-0.5 text-xs" onClick={() => setRows(rs => [...rs].sort((a, b) => String(b.data[c.key] ?? '').localeCompare(String(a.data[c.key] ?? ''))))}>降序</button>
+                      <div className="sheet-filter-panel absolute left-0 top-full z-30 bg-white border rounded shadow p-2 w-64 max-h-80 overflow-auto">
+                        <div className="flex justify-between text-xs mb-2">
+                          <button onClick={() => setRows(rs => [...rs].sort((a, b) => String(a.data[c.key] ?? '').localeCompare(String(b.data[c.key] ?? ''))))}>升序</button>
+                          <button onClick={() => setRows(rs => [...rs].sort((a, b) => String(b.data[c.key] ?? '').localeCompare(String(a.data[c.key] ?? ''))))}>降序</button>
                         </div>
-                        <div className="text-xs text-gray-500 mb-1">按值筛选</div>
-                        {(columnValues[c.key] || []).slice(0, 100).map(v => (
-                          <label key={v} className="flex items-center gap-1 text-xs py-0.5">
+                        <div className="flex gap-2 text-xs border-b pb-1 mb-2">
+                          <button onClick={() => setTab('values')} className={tab === 'values' ? 'text-blue-600' : ''}>按选项</button>
+                          <button onClick={() => setTab('color')} className={tab === 'color' ? 'text-blue-600' : ''}>按颜色</button>
+                          <button onClick={() => setTab('cond')} className={tab === 'cond' ? 'text-blue-600' : ''}>按条件</button>
+                        </div>
+                        {tab === 'values' && (
+                          <div>
+                            {(columnValues[c.key] || []).slice(0, 100).map(v => (
+                              <label key={v} className="flex items-center gap-1 text-xs py-0.5">
+                                <input
+                                  type="checkbox"
+                                  checked={(filters[c.key] || new Set()).has(v)}
+                                  onChange={e => {
+                                    setFilters(f => {
+                                      const set = new Set(f[c.key] || [])
+                                      if (e.target.checked) set.add(v); else set.delete(v)
+                                      return { ...f, [c.key]: set }
+                                    })
+                                  }}
+                                />
+                                <span>{v || '(空)'}</span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                        {tab === 'color' && (
+                          <div className="text-xs text-gray-500">
+                            <div>按单元格背景颜色筛选</div>
+                            <div className="flex gap-2 mt-1">
+                              <span className="w-5 h-5 rounded-full bg-green-200 inline-block" />
+                              <span className="w-5 h-5 rounded-full bg-yellow-200 inline-block" />
+                            </div>
+                          </div>
+                        )}
+                        {tab === 'cond' && (
+                          <div className="space-y-1">
+                            <select
+                              className="border rounded text-xs w-full"
+                              onChange={e => setCond(cd => ({ key: c.key, op: e.target.value, val: cd?.val || '' }))}
+                            >
+                              <option value="eq">等于</option>
+                              <option value="neq">不等于</option>
+                              <option value="contains">包含</option>
+                              <option value="gt">大于</option>
+                              <option value="lt">小于</option>
+                              <option value="empty">为空</option>
+                            </select>
                             <input
-                              type="checkbox"
-                              checked={(filters[c.key] || new Set()).has(v)}
-                              onChange={e => {
-                                setFilters(f => {
-                                  const set = new Set(f[c.key] || [])
-                                  if (e.target.checked) set.add(v); else set.delete(v)
-                                  return { ...f, [c.key]: set }
-                                })
-                              }}
+                              className="border rounded text-xs w-full"
+                              placeholder="值"
+                              value={cond?.key === c.key ? cond?.val || '' : ''}
+                              onChange={e => setCond(cd => ({ key: c.key, op: cd?.op || 'eq', val: e.target.value }))}
                             />
-                            <span>{v || '(空)'}</span>
-                          </label>
-                        ))}
-                        <div className="text-xs text-gray-500 mt-2 mb-1">条件筛选</div>
-                        <div className="flex gap-1">
-                          <select className="border rounded text-xs" onChange={e => setCond({ key: c.key, op: e.target.value, val: cond?.val || '' })}>
-                            <option value="eq">等于</option>
-                            <option value="neq">不等于</option>
-                            <option value="contains">包含</option>
-                            <option value="gt">大于</option>
-                            <option value="lt">小于</option>
-                            <option value="empty">为空</option>
-                          </select>
-                          <input className="border rounded text-xs flex-1" placeholder="值" onChange={e => setCond(cd => ({ key: c.key, op: cd?.op || 'eq', val: e.target.value }))} />
-                        </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </th>
@@ -236,8 +298,13 @@ export function SheetTable({
               </tr>
             </thead>
             <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
-              {visible.map(r => (
-                <tr key={r.id} style={{ ...rowStyle(r), height: ROW_H }}>
+              {visible.map((r, i) => (
+                <tr
+                  key={r.id}
+                  style={{ ...rowStyle(r), height: ROW_H }}
+                  onClick={() => setSelectedRow(r.id)}
+                >
+                  <td className="p-1 border text-xs text-gray-500 cursor-pointer">{start + i + 1}</td>
                   {cols.map(c => (
                     <td key={c.key} className="p-1 border">
                       {c.key === 'col_status' ? (
