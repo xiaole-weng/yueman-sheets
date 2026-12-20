@@ -34,7 +34,9 @@ export function SheetTable({
     setLoading(false)
   }
 
-  useEffect(() => { loadAll() }, [sheetId])
+  useEffect(() => {
+    loadAll()
+  }, [sheetId])
 
   useEffect(() => {
     const el = boxRef.current
@@ -107,74 +109,75 @@ export function SheetTable({
         {loading && <span className="text-blue-600">加载中…</span>}
       </div>
 
-<div
-  ref={boxRef}
-  className="overflow-auto border bg-white"
-  style={{ height: '70vh' }}
-  onScroll={e => setScrollTop((e.target as HTMLDivElement).scrollTop)}
->
-  <div style={{ height: totalH, position: 'relative' }}>
-    <table className="min-w-full text-sm" style={{ tableLayout: 'auto' }}>
-      <thead
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 20,
-          backgroundColor: '#f9fafb',
-        }}
+      <div
+        ref={boxRef}
+        className="overflow-auto border bg-white"
+        style={{ height: '70vh' }}
+        onScroll={e => setScrollTop((e.target as HTMLDivElement).scrollTop)}
       >
-        <tr>
-          {columns.map(c => (
-            <th key={c.key} className="p-2 border whitespace-nowrap text-left relative">
-              <div className="flex items-center gap-1">
-                <span>{c.label}</span>
-                <button
-                  onClick={() => setOpenCol(openCol === c.key ? null : c.key)}
-                  className="text-xs text-gray-500 border rounded px-1"
-                >▼</button>
-              </div>
-              {openCol === c.key && (
-                <div className="absolute left-0 top-full z-30 bg-white border rounded shadow p-2 w-48 max-h-60 overflow-auto">
-                  {(columnValues[c.key] || []).slice(0, 100).map(v => (
-                    <label key={v} className="flex items-center gap-1 text-xs py-0.5">
+        <div style={{ height: totalH + 40, position: 'relative' }}>
+          <table className="min-w-full text-sm" style={{ tableLayout: 'auto' }}>
+            <thead
+              style={{
+                position: 'sticky',
+                top: 0,
+                zIndex: 20,
+                backgroundColor: '#f9fafb',
+              }}
+            >
+              <tr>
+                {columns.map(c => (
+                  <th key={c.key} className="p-2 border whitespace-nowrap text-left relative">
+                    <div className="flex items-center gap-1">
+                      <span>{c.label}</span>
+                      <button
+                        onClick={() => setOpenCol(openCol === c.key ? null : c.key)}
+                        className="text-xs text-gray-500 border rounded px-1"
+                      >▼</button>
+                    </div>
+                    {openCol === c.key && (
+                      <div className="absolute left-0 top-full z-30 bg-white border rounded shadow p-2 w-48 max-h-60 overflow-auto">
+                        {(columnValues[c.key] || []).slice(0, 100).map(v => (
+                          <label key={v} className="flex items-center gap-1 text-xs py-0.5">
+                            <input
+                              type="checkbox"
+                              checked={(filters[c.key] || new Set()).has(v)}
+                              onChange={e => {
+                                setFilters(f => {
+                                  const set = new Set(f[c.key] || [])
+                                  if (e.target.checked) set.add(v); else set.delete(v)
+                                  return { ...f, [c.key]: set }
+                                })
+                              }}
+                            />
+                            <span>{v || '(空)'}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
+              {visible.map(r => (
+                <tr key={r.id} style={{ ...rowStyle(r), height: ROW_H }}>
+                  {columns.map(c => (
+                    <td key={c.key} className="p-1 border">
                       <input
-                        type="checkbox"
-                        checked={(filters[c.key] || new Set()).has(v)}
-                        onChange={e => {
-                          setFilters(f => {
-                            const set = new Set(f[c.key] || [])
-                            if (e.target.checked) set.add(v); else set.delete(v)
-                            return { ...f, [c.key]: set }
-                          })
-                        }}
+                        disabled={readOnly}
+                        value={displayValue(c.key, r.data[c.key])}
+                        onChange={e => saveCell(r, c.key, e.target.value)}
+                        className="w-full bg-transparent outline-none"
                       />
-                      <span>{v || '(空)'}</span>
-                    </label>
+                    </td>
                   ))}
-                </div>
-              )}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
-        {visible.map(r => (
-          <tr key={r.id} style={{ ...rowStyle(r), height: ROW_H }}>
-            {columns.map(c => (
-              <td key={c.key} className="p-1 border">
-                <input
-                  disabled={readOnly}
-                  value={displayValue(c.key, r.data[c.key])}
-                  onChange={e => saveCell(r, c.key, e.target.value)}
-                  className="w-full bg-transparent outline-none"
-                />
-              </td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  </div>
-</div>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   )
 }
