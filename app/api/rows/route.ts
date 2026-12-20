@@ -6,7 +6,7 @@ export async function GET(req: NextRequest) {
   const user = await requireUser()
   const sheetId = Number(req.nextUrl.searchParams.get('sheetId'))
   const offset = Number(req.nextUrl.searchParams.get('offset') || 0)
-  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 200), 500)
+  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 100000), 200000)
   if (!sheetId) return Response.json({ rows: [], total: 0 })
 
   const sheet = await prisma.excelSheet.findUnique({ where: { id: sheetId }, include: { file: true } })
