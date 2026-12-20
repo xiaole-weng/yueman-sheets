@@ -1,6 +1,5 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { useEffect, useState } from 'react'
 
 type Col = { key: string; label: string }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number }
@@ -35,39 +34,23 @@ export function SheetTable({
 }) {
   const [rows, setRows] = useState<Row[]>([])
   const [total, setTotal] = useState(0)
+  const [offset, setOffset] = useState(0)
   const [loading, setLoading] = useState(false)
-  const parentRef = useRef<HTMLDivElement>(null)
-
   const PAGE = 200
 
-  async function loadPage(offset: number) {
+  async function load(off: number) {
     setLoading(true)
-    const res = await fetch(`/api/rows?sheetId=${sheetId}&offset=${offset}&limit=${PAGE}`)
+    const res = await fetch(`/api/rows?sheetId=${sheetId}&offset=${off}&limit=${PAGE}`)
     if (res.ok) {
       const data = await res.json()
-      setRows(rs => offset === 0 ? data.rows : [...rs, ...data.rows])
-      setTotal(data.total)
+      setRows(data.rows || [])
+      setTotal(data.total || 0)
+      setOffset(off)
     }
     setLoading(false)
   }
 
-  useEffect(() => { loadPage(0) }, [sheetId])
-
-  const virtualizer = useVirtualizer({
-    count: total,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => 32,
-    overscan: 10,
-  })
-
-  useEffect(() => {
-    const items = virtualizer.getVirtualItems()
-    if (!items.length) return
-    const last = items[items.length - 1].index
-    if (last >= rows.length - 50 && rows.length < total && !loading) {
-      loadPage(rows.length)
-    }
-  }, [virtualizer.getVirtualItems(), rows.length, total, loading])
+  useEffect(() => { load(0) }, [sheetId])
 
   function saveCell(row: Row, key: string, value: any) {
     if (readOnly) return
@@ -102,48 +85,39 @@ export function SheetTable({
   }
 
   return (
-    <div ref={parentRef} className="overflow-auto max-h-[70vh] border bg-white">
-      <table className="min-w-full text-sm border-collapse">
-        <thead className="sticky top-0 bg-gray-50 z-10">
-          <tr>
-            {columns.map(c => (
-              <th key={c.key} className="p-2 border whitespace-nowrap text-left">{c.label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody style={{ height: virtualizer.getTotalSize(), position: 'relative', display: 'block' }}>
-          {virtualizer.getVirtualItems().map(vi => {
-            const row = rows[vi.index]
-            if (!row) return null
-            return (
-              <tr
-                key={row.id}
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  height: vi.size,
-                  transform: `translateY(${vi.start}px)`,
-                  display: 'table',
-                  width: '100%',
-                  tableLayout: 'fixed',
-                }}
-              >
+    <div className="space-y-2">
+      <div className="flex items-center gap-2 text-sm">
+        <button disabled={offset === 0 || loading} onClick={() => load(Math.max(0, offset - PAGE))} className="border rounded px-2 py-1">上一页</button>
+        <button disabled={offset + PAGE >= total || loading} onClick={() => load(offset + PAGE)} className="border rounded px-2 py-1">下一页</button>
+        <span className="text-gray-500">第 {offset + 1} - {Math.min(offset + PAGE, total)} 行 / 共 {total} 行</span>
+      </div>
+      <div className="overflow-auto max-h-[70vh] border bg-white">
+        <table className="min-w-full text-sm">
+          <thead className="sticky top-0 bg-gray-50 z-10">
+            <tr>
+              {columns.map(c => (
+                <th key={c.key} className="p-2 border whitespace-nowrap text-left">{c.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(r => (
+              <tr key={r.id}>
                 {columns.map(c => (
-                  <td key={c.key} className="p-1 border" style={rowStyle(row)}>
+                  <td key={c.key} className="p-1 border" style={rowStyle(r)}>
                     <input
                       disabled={readOnly}
-                      value={row.data[c.key] ?? ''}
-                      onChange={e => saveCell(row, c.key, e.target.value)}
+                      value={r.data[c.key] ?? ''}
+                      onChange={e => saveCell(r, c.key, e.target.value)}
                       className="w-full bg-transparent outline-none"
                     />
                   </td>
                 ))}
               </tr>
-            )
-          })}
-        </tbody>
-      </table>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
