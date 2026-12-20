@@ -1,392 +1,200 @@
-'use client'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { NextRequest } from 'next/server'
+import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
+import { Readable } from 'stream'
+import { prisma } from '@/lib/db'
+import { requireUser } from '@/lib/auth'
 
-type Col = { key: string; label: string; width?: number }
-type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
-
-const ROW_H = 34
-const BLANK_COUNT = 20
-
-export function SheetTable({
-  sheetId, columns, conditions, readOnly,
-}: {
-  sheetId: number
-  columns: Col[]
-  conditions: any[]
-  readOnly: boolean
-}) {
-  const [cols, setCols] = useState<Col[]>(columns)
-  const [rows, setRows] = useState<Row[]>([])
-  const [loading, setLoading] = useState(false)
-  const [query, setQuery] = useState('')
-  const [showYear, setShowYear] = useState(true)
-  const [filters, setFilters] = useState<Record<string, Set<string>>>({})
-  const [cond, setCond] = useState<{ key: string; op: string; val: string } | null>(null)
-  const [colorFilter, setColorFilter] = useState<'green' | 'yellow' | null>(null)
-  const [openCol, setOpenCol] = useState<string | null>(null)
-  const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
-  const [scrollTop, setScrollTop] = useState(0)
-  const [viewH, setViewH] = useState(600)
-  const [selectedRow, setSelectedRow] = useState<number | null>(null)
-  const boxRef = useRef<HTMLDivElement>(null)
-  const clip = useRef<string>('')
-
-  async function loadAll() {
-    setLoading(true)
-    const res = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=100000`)
-    if (res.ok) {
-      const data = await res.json()
-      setRows(data.rows || [])
+function extractConditions(xml: string) {
+  const conditions: any[] = []
+  const cfRegex = /<conditionalFormatting[^>]*sqref="([^"]+)"[^>]*>([\s\S]*?)<\/conditionalFormatting>/g
+  let m
+  while ((m = cfRegex.exec(xml))) {
+    const ref = m[1]
+    const body = m[2]
+    const ruleRegex = /<cfRule[^>]*type="([^"]+)"[^>]*>([\s\S]*?)<\/cfRule>/g
+    let r
+    while ((r = ruleRegex.exec(body))) {
+      const type = r[1]
+      const ruleBody = r[2]
+      const formulas: string[] = []
+      const fRegex = /<formula>([\s\S]*?)<\/formula>/g
+      let f
+      while ((f = fRegex.exec(ruleBody))) formulas.push(f[1])
+      conditions.push({ ref, type, formulae: formulas })
     }
-    setLoading(false)
+  }
+  return conditions
+}
+
+function excelDateToStr(n: number): string {
+  const d = new Date(Math.round((n - 25569) * 86400 * 1000))
+  return d.toISOString().slice(0, 10)
+}
+
+function cellToValue(v: any): any {
+  if (v == null) return ''
+  if (typeof v === 'number') {
+    if (v > 40000 && v < 60000) return excelDateToStr(v)
+    return v
+  }
+  if (typeof v === 'string' || typeof v === 'boolean') return v
+  if (v instanceof Date) return v.toISOString().slice(0, 10)
+  if (typeof v === 'object') {
+    if ('result' in v) return cellToValue(v.result)
+    if ('text' in v) return v.text
+    if ('richText' in v && Array.isArray(v.richText)) {
+      return v.richText.map((t: any) => t.text || '').join('')
+    }
+    if ('sharedFormula' in v) return ''
+  }
+  return String(v)
+}
+
+export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
+  const user = await requireUser()
+  const id = Number(params.id)
+
+  const file = await prisma.excelFile.findUnique({ where: { id } })
+  if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
+  if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
+  if (!file.data) return Response.json({ error: '缺少原文件' }, { status: 400 })
+
+  if (file.parseStatus === 'parsing' || file.parseStatus === 'done') {
+    return Response.json({ ok: true, status: file.parseStatus })
   }
 
-  useEffect(() => { loadAll() }, [sheetId])
+  await prisma.excelFile.update({
+    where: { id },
+    data: { parseStatus: 'parsing', parseError: null },
+  })
 
-  useEffect(() => {
-    const el = boxRef.current
-    if (!el) return
-    setViewH(el.clientHeight)
-    const onResize = () => setViewH(el.clientHeight)
-    window.addEventListener('resize', onResize)
-    const onClick = (e: MouseEvent) => {
-      const t = e.target as HTMLElement
-      if (!t.closest('.sheet-filter-panel')) setOpenCol(null)
-    }
-    document.addEventListener('mousedown', onClick)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      document.removeEventListener('mousedown', onClick)
-    }
-  }, [])
-
-  function saveCell(row: Row, key: string, value: any) {
-    if (readOnly) return
-    const next = { ...row, data: { ...row.data, [key]: value } }
-    setRows(rs => rs.map(r => r.id === row.id ? next : r))
-    fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: next.data, version: row.version }),
-    }).then(r => r.json()).then(d => {
-      if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
+  setImmediate(() => {
+    parseFile(id).catch(e => {
+      console.error('parse background error:', e)
     })
-  }
+  })
 
-  function statusOf(row: Row) {
-    return String(row.data['col_10'] ?? '')
-  }
+  return Response.json({ ok: true, status: 'parsing' })
+}
 
-  function rowStyle(row: Row): React.CSSProperties {
-    const s = statusOf(row)
-    if (s === '✅') return { backgroundColor: '#c6efce' }
-    if (s === '❌') return { backgroundColor: '#ffeb9c' }
-    if (s === '🟢') return { color: '#1d4ed8' }
-    return {}
-  }
+async function parseFile(id: number) {
+  try {
+    const file = await prisma.excelFile.findUnique({ where: { id } })
+    if (!file || !file.data) throw new Error('缺少原文件')
 
-  function displayValue(key: string, v: any) {
-    if (!showYear && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(5)
-    return v ?? ''
-  }
+    const buf = Buffer.from(new Uint8Array(file.data))
 
-  const columnValues = useMemo(() => {
-    const map: Record<string, string[]> = {}
-    cols.forEach(c => {
-      const set = new Set<string>()
-      rows.forEach(r => set.add(String(r.data[c.key] ?? '')))
-      map[c.key] = Array.from(set).sort()
-    })
-    return map
-  }, [rows, cols])
-
-  const displayed = useMemo(() => rows.filter(r => {
-    if (query && !cols.some(c => String(r.data[c.key] ?? '').includes(query))) return false
-    for (const [k, set] of Object.entries(filters)) {
-      if (set.size > 0 && !set.has(String(r.data[k] ?? ''))) return false
+    const existing = await prisma.excelSheet.count({ where: { fileId: id } })
+    if (existing > 0) {
+      await prisma.excelFile.update({ where: { id }, data: { parsed: true, parseStatus: 'done' } })
+      return
     }
-    if (cond && cond.key && cond.val) {
-      const v = String(r.data[cond.key] ?? '')
-      if (cond.op === 'eq' && v !== cond.val) return false
-      if (cond.op === 'neq' && v === cond.val) return false
-      if (cond.op === 'contains' && !v.includes(cond.val)) return false
-      if (cond.op === 'gt' && !(Number(v) > Number(cond.val))) return false
-      if (cond.op === 'lt' && !(Number(v) < Number(cond.val))) return false
-      if (cond.op === 'empty' && v !== '') return false
-    }
-    if (colorFilter === 'green' && statusOf(r) !== '✅') return false
-    if (colorFilter === 'yellow' && statusOf(r) !== '❌') return false
-    return true
-  }), [rows, query, filters, cond, colorFilter, cols])
 
-  const blankRows: Row[] = useMemo(() => {
-    return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
-      id: -(i + 1),
-      rowIndex: displayed.length + i + 1,
-      data: Object.fromEntries(cols.map(c => [c.key, ''])),
-      version: 0,
-      _blank: true,
-    }))
-  }, [displayed.length, cols])
+    let sheetMeta: Record<string, { merges: string[]; colWidths: Record<string, number>; conditions: any[] }> = {}
+    try {
+      const zip = await JSZip.loadAsync(buf)
+      const sheetFiles = Object.keys(zip.files).filter(p => /^xl\/worksheets\/sheet\d+\.xml$/.test(p)).sort()
+      for (let i = 0; i < sheetFiles.length; i++) {
+        const xml = await zip.files[sheetFiles[i]].async('string')
+        const merges: string[] = []
+        const mergeRegex = /<mergeCell ref="([^"]+)"\/>/g
+        let mm
+        while ((mm = mergeRegex.exec(xml))) merges.push(mm[1])
 
-  const allRows = [...displayed, ...blankRows]
-  const totalH = allRows.length * ROW_H
-  const start = Math.max(0, Math.floor(scrollTop / ROW_H) - 8)
-  const end = Math.min(allRows.length - 1, Math.ceil((scrollTop + viewH) / ROW_H) + 8)
-  const visible = allRows.slice(start, end + 1)
+        const colWidths: Record<string, number> = {}
+        const colRegex = /<col[^>]*min="(\d+)"[^>]*max="(\d+)"[^>]*width="([\d.]+)"/g
+        let cm
+        while ((cm = colRegex.exec(xml))) {
+          const min = Number(cm[1]), max = Number(cm[2]), w = Number(cm[3])
+          for (let c = min; c <= max; c++) colWidths[`col_${c - 1}`] = w
+        }
 
-  async function addColumn() {
-    if (readOnly) return
-    const label = prompt('新列名')
-    if (!label) return
-    const res = await fetch(`/api/sheets/${sheetId}/columns`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label }),
-    })
-    if (res.ok) {
-      const d = await res.json()
-      setCols(d.columns)
-    }
-  }
-
-  async function addRow() {
-    if (readOnly) return
-    const empty: Record<string, any> = {}
-    cols.forEach(c => { empty[c.key] = '' })
-    const res = await fetch('/api/rows', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId, data: empty }),
-    })
-    if (res.ok) {
-      const { row } = await res.json()
-      setRows(rs => [...rs, row])
-    }
-  }
-
-  function copyRow(row: Row) {
-    clip.current = cols.map(c => String(row.data[c.key] ?? '')).join('\t')
-    try { navigator.clipboard?.writeText(clip.current) } catch {}
-  }
-
-  async function pasteRow(row: Row) {
-    if (!clip.current) return
-    const vals = clip.current.split('\t')
-    if (row._blank) {
-      const data: Record<string, any> = {}
-      cols.forEach((c, i) => { data[c.key] = vals[i] ?? '' })
-      const res = await fetch('/api/rows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, data }),
-      })
-      if (res.ok) {
-        const { row: saved } = await res.json()
-        setRows(rs => [...rs, saved])
+        sheetMeta[`sheet_${i}`] = { merges, colWidths, conditions: extractConditions(xml) }
       }
-    } else {
-      cols.forEach((c, i) => { if (vals[i] !== undefined) saveCell(row, c.key, vals[i]) })
+    } catch (e) {
+      console.warn('元数据解析失败', e)
     }
+
+    const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buf), {
+      entries: 'emit',
+      sharedStrings: 'cache',
+      worksheets: 'emit',
+      styles: 'ignore',
+    })
+
+    let sheetIdx = 0
+
+    for await (const worksheet of reader) {
+      const sheetName = (worksheet as any).name || `Sheet${sheetIdx + 1}`
+      const meta = sheetMeta[`sheet_${sheetIdx}`] || { merges: [], colWidths: {}, conditions: [] }
+
+      let columns: { key: string; label: string }[] = []
+      let rowIndex = 0
+      let buffer: any[] = []
+
+      const sheet = await prisma.excelSheet.create({
+        data: {
+          fileId: id,
+          name: sheetName,
+          columns: [],
+          merges: meta.merges,
+          colWidths: meta.colWidths,
+          conditions: sheetIdx === 0 ? meta.conditions : [],
+          sortOrder: sheetIdx,
+        },
+      })
+
+      const flush = async () => {
+        if (!buffer.length) return
+        const base = await prisma.excelRow.count({ where: { sheetId: sheet.id } })
+        await prisma.excelRow.createMany({
+          data: buffer.map((data, i) => ({ sheetId: sheet.id, rowIndex: base + i + 1, data })),
+        })
+        buffer = []
+      }
+
+      for await (const row of worksheet as any) {
+        const obj: Record<string, any> = {}
+        let maxCol = 0
+        row.eachCell({ includeEmpty: true }, (cell: any, colNumber: number) => {
+          maxCol = Math.max(maxCol, colNumber)
+          obj[`col_${colNumber - 1}`] = cellToValue(cell.value)
+        })
+
+        if (rowIndex === 0) {
+          columns = []
+          for (let c = 0; c < Math.max(maxCol, Object.keys(obj).length); c++) {
+            const key = `col_${c}`
+            const label = String(obj[key] ?? '').trim() || `列${c + 1}`
+            columns.push({ key, label })
+          }
+          if (!columns.some(c => c.key === 'col_10')) {
+            columns.push({ key: 'col_10', label: '状态' })
+          } else {
+            columns = columns.map(c => c.key === 'col_10' ? { ...c, label: c.label || '状态' } : c)
+          }
+          await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
+        } else {
+          if (Object.values(obj).some(v => String(v ?? '').trim() !== '')) {
+            if (!('col_10' in obj)) obj['col_10'] = ''
+            buffer.push(obj)
+            if (buffer.length >= 500) await flush()
+          }
+        }
+        rowIndex++
+      }
+
+      await flush()
+      sheetIdx++
+    }
+
+    await prisma.excelFile.update({ where: { id }, data: { parsed: true, parseStatus: 'done' } })
+  } catch (e: any) {
+    console.error('parse error:', e)
+    await prisma.excelFile.update({
+      where: { id },
+      data: { parseStatus: 'error', parseError: e?.message || '解析失败' },
+    })
   }
-
-  function onKey(e: React.KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedRow != null) {
-      const row = allRows.find(r => r.id === selectedRow)
-      if (row) copyRow(row)
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && selectedRow != null) {
-      const row = allRows.find(r => r.id === selectedRow)
-      if (row) pasteRow(row)
-    }
-  }
-
-  function startResize(key: string, e: React.MouseEvent) {
-    e.preventDefault()
-    const startX = e.clientX
-    const col = cols.find(c => c.key === key)
-    const startW = col?.width || 100
-    function onMove(ev: MouseEvent) {
-      const w = Math.max(40, startW + ev.clientX - startX)
-      setCols(cs => cs.map(c => c.key === key ? { ...c, width: w } : c))
-    }
-    function onUp() {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-    }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-  }
-
-  return (
-    <div className="space-y-2" tabIndex={0} onKeyDown={onKey}>
-      <div className="flex items-center gap-2 flex-wrap text-sm">
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="查找…" className="border rounded px-2 py-1" />
-        <label className="flex items-center gap-1">
-          <input type="checkbox" checked={!showYear} onChange={e => setShowYear(!e.target.checked)} />
-          隐藏年份
-        </label>
-        <button onClick={() => { setFilters({}); setCond(null); setColorFilter(null) }} className="border rounded px-2 py-1">清除筛选</button>
-        {!readOnly && <button onClick={addRow} className="border rounded px-2 py-1">+ 新增行</button>}
-        {!readOnly && <button onClick={addColumn} className="border rounded px-2 py-1">+ 添加列</button>}
-        <span className="text-gray-500">共 {displayed.length} 行</span>
-        {loading && <span className="text-blue-600">加载中…</span>}
-      </div>
-
-      <div
-        ref={boxRef}
-        className="overflow-auto border bg-white"
-        style={{ height: '70vh' }}
-        onScroll={e => setScrollTop((e.target as HTMLDivElement).scrollTop)}
-      >
-        <div style={{ height: totalH + 40, position: 'relative' }}>
-          <table className="min-w-full text-sm" style={{ tableLayout: 'fixed', width: cols.reduce((s, c) => s + (c.width || 100), 48) }}>
-            <colgroup>
-              <col style={{ width: 48 }} />
-              {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
-            </colgroup>
-            <thead style={{ position: 'sticky', top: 0, zIndex: 20, backgroundColor: '#f9fafb' }}>
-              <tr>
-                <th className="p-2 border text-left">#</th>
-                {cols.map(c => (
-                  <th key={c.key} className="p-2 border text-left relative">
-                    <div className="flex items-center gap-1">
-                      <span>{c.label}</span>
-                      <button
-                        onClick={() => { setOpenCol(openCol === c.key ? null : c.key); setTab('values') }}
-                        className="text-xs text-gray-500 border rounded px-1"
-                      >▼</button>
-                    </div>
-                    <div
-                      onMouseDown={e => startResize(c.key, e)}
-                      className="absolute right-0 top-0 h-full w-1 cursor-col-resize"
-                    />
-                    {openCol === c.key && (
-                      <div className="sheet-filter-panel absolute left-0 top-full z-30 bg-white border rounded shadow p-2 w-64 max-h-80 overflow-auto">
-                        <div className="flex justify-between text-xs mb-2">
-                          <button onClick={() => setRows(rs => [...rs].sort((a, b) => String(a.data[c.key] ?? '').localeCompare(String(b.data[c.key] ?? ''))))}>升序</button>
-                          <button onClick={() => setRows(rs => [...rs].sort((a, b) => String(b.data[c.key] ?? '').localeCompare(String(a.data[c.key] ?? ''))))}>降序</button>
-                        </div>
-                        <div className="flex gap-2 text-xs border-b pb-1 mb-2">
-                          <button onClick={() => setTab('values')} className={tab === 'values' ? 'text-blue-600' : ''}>按选项</button>
-                          <button onClick={() => setTab('color')} className={tab === 'color' ? 'text-blue-600' : ''}>按颜色</button>
-                          <button onClick={() => setTab('cond')} className={tab === 'cond' ? 'text-blue-600' : ''}>按条件</button>
-                        </div>
-                        {tab === 'values' && (
-                          <div>
-                            {(columnValues[c.key] || []).slice(0, 100).map(v => (
-                              <label key={v} className="flex items-center gap-1 text-xs py-0.5">
-                                <input
-                                  type="checkbox"
-                                  checked={(filters[c.key] || new Set()).has(v)}
-                                  onChange={e => {
-                                    setFilters(f => {
-                                      const set = new Set(f[c.key] || [])
-                                      if (e.target.checked) set.add(v); else set.delete(v)
-                                      return { ...f, [c.key]: set }
-                                    })
-                                  }}
-                                />
-                                <span>{v || '(空)'}</span>
-                              </label>
-                            ))}
-                          </div>
-                        )}
-                        {tab === 'color' && (
-                          <div className="text-xs text-gray-500">
-                            <div>按单元格背景颜色筛选</div>
-                            <div className="flex gap-2 mt-1">
-                              <button
-                                onClick={() => setColorFilter(cf => cf === 'green' ? null : 'green')}
-                                className={`w-5 h-5 rounded-full bg-green-200 ${colorFilter === 'green' ? 'ring-2 ring-blue-500' : ''}`}
-                              />
-                              <button
-                                onClick={() => setColorFilter(cf => cf === 'yellow' ? null : 'yellow')}
-                                className={`w-5 h-5 rounded-full bg-yellow-200 ${colorFilter === 'yellow' ? 'ring-2 ring-blue-500' : ''}`}
-                              />
-                            </div>
-                          </div>
-                        )}
-                        {tab === 'cond' && (
-                          <div className="space-y-1">
-                            <select
-                              className="border rounded text-xs w-full"
-                              onChange={e => setCond(cd => ({ key: c.key, op: e.target.value, val: cd?.val || '' }))}
-                            >
-                              <option value="eq">等于</option>
-                              <option value="neq">不等于</option>
-                              <option value="contains">包含</option>
-                              <option value="gt">大于</option>
-                              <option value="lt">小于</option>
-                              <option value="empty">为空</option>
-                            </select>
-                            <input
-                              className="border rounded text-xs w-full"
-                              placeholder="值"
-                              value={cond?.key === c.key ? cond?.val || '' : ''}
-                              onChange={e => setCond(cd => ({ key: c.key, op: cd?.op || 'eq', val: e.target.value }))}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
-              {visible.map((r, i) => (
-                <tr
-                  key={r.id}
-                  style={{ ...rowStyle(r), height: ROW_H }}
-                  onClick={() => setSelectedRow(r.id)}
-                >
-                  <td
-                    className={`p-1 border text-xs text-gray-500 cursor-pointer ${selectedRow === r.id ? 'bg-blue-100' : ''}`}
-                  >
-                    {r._blank ? '' : start + i + 1}
-                  </td>
-                  {cols.map(c => (
-                    <td key={c.key} className="p-1 border">
-                      {c.key === 'col_10' ? (
-                        <select
-                          disabled={readOnly}
-                          value={String(r.data[c.key] ?? '')}
-                          onChange={e => {
-                            if (r._blank) {
-                              const data = Object.fromEntries(cols.map(col => [col.key, col.key === c.key ? e.target.value : '']))
-                              fetch('/api/rows', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ sheetId, data }),
-                              }).then(x => x.json()).then(d => { if (d.row) setRows(rs => [...rs, d.row]) })
-                            } else {
-                              saveCell(r, c.key, e.target.value)
-                            }
-                          }}
-                          className="w-full bg-transparent outline-none"
-                        >
-                          <option value="">—</option>
-                          <option value="✅">✅</option>
-                          <option value="❌">❌</option>
-                          <option value="🟢">🟢</option>
-                        </select>
-                      ) : (
-                        <input
-                          disabled={readOnly}
-                          value={displayValue(c.key, r.data[c.key])}
-                          onChange={e => saveCell(r, c.key, e.target.value)}
-                          className="w-full bg-transparent outline-none"
-                        />
-                      )}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  )
 }
