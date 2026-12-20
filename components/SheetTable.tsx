@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 type Col = { key: string; label: string }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number }
 
+const ROW_H = 34
+
 export function SheetTable({
   sheetId, columns, conditions, readOnly,
 }: {
@@ -16,11 +18,11 @@ export function SheetTable({
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
   const [showYear, setShowYear] = useState(true)
+  const [filters, setFilters] = useState<Record<string, Set<string>>>({})
+  const [openCol, setOpenCol] = useState<string | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
-  const [viewportHeight, setViewportHeight] = useState(600)
-  const containerRef = useRef<HTMLDivElement>(null)
-  const ROW_H = 34
-  const OVERSCAN = 10
+  const [viewH, setViewH] = useState(600)
+  const boxRef = useRef<HTMLDivElement>(null)
 
   async function loadAll() {
     setLoading(true)
@@ -35,9 +37,12 @@ export function SheetTable({
   useEffect(() => { loadAll() }, [sheetId])
 
   useEffect(() => {
-    if (containerRef.current) {
-      setViewportHeight(containerRef.current.clientHeight)
-    }
+    const el = boxRef.current
+    if (!el) return
+    setViewH(el.clientHeight)
+    const onResize = () => setViewH(el.clientHeight)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
   }, [])
 
   function saveCell(row: Row, key: string, value: any) {
@@ -66,15 +71,28 @@ export function SheetTable({
     return v ?? ''
   }
 
+  const columnValues = useMemo(() => {
+    const map: Record<string, string[]> = {}
+    columns.forEach(c => {
+      const set = new Set<string>()
+      rows.forEach(r => set.add(String(r.data[c.key] ?? '')))
+      map[c.key] = Array.from(set).sort()
+    })
+    return map
+  }, [rows, columns])
+
   const displayed = useMemo(() => rows.filter(r => {
     if (query && !columns.some(c => String(r.data[c.key] ?? '').includes(query))) return false
+    for (const [k, set] of Object.entries(filters)) {
+      if (set.size > 0 && !set.has(String(r.data[k] ?? ''))) return false
+    }
     return true
-  }), [rows, query, columns])
+  }), [rows, query, filters, columns])
 
-  const totalHeight = displayed.length * ROW_H
-  const startIndex = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN)
-  const endIndex = Math.min(displayed.length - 1, Math.ceil((scrollTop + viewportHeight) / ROW_H) + OVERSCAN)
-  const visibleRows = displayed.slice(startIndex, endIndex + 1)
+  const totalH = displayed.length * ROW_H
+  const start = Math.max(0, Math.floor(scrollTop / ROW_H) - 8)
+  const end = Math.min(displayed.length - 1, Math.ceil((scrollTop + viewH) / ROW_H) + 8)
+  const visible = displayed.slice(start, end + 1)
 
   return (
     <div className="space-y-2">
@@ -84,46 +102,81 @@ export function SheetTable({
           <input type="checkbox" checked={!showYear} onChange={e => setShowYear(!e.target.checked)} />
           隐藏年份
         </label>
+        <button onClick={() => setFilters({})} className="border rounded px-2 py-1">清除筛选</button>
         <span className="text-gray-500">共 {displayed.length} 行</span>
         {loading && <span className="text-blue-600">加载中…</span>}
       </div>
 
       <div
-        ref={containerRef}
-        className="overflow-auto max-h-[75vh] border bg-white"
+        ref={boxRef}
+        className="overflow-auto border bg-white"
+        style={{ height: '70vh' }}
         onScroll={e => setScrollTop((e.target as HTMLDivElement).scrollTop)}
       >
-        <div style={{ height: totalHeight, position: 'relative' }}>
-          <table className="min-w-full text-sm" style={{ position: 'sticky', top: 0, zIndex: 20, background: '#f9fafb' }}>
-            <thead>
+        <div style={{ height: totalH + 40, position: 'relative' }}>
+          <table className="min-w-full text-sm" style={{ tableLayout: 'auto', borderCollapse: 'collapse' }}>
+            <thead
+              style={{
+                position: 'sticky',
+                top: 0,
+                zIndex: 20,
+                backgroundColor: '#f9fafb',
+              }}
+            >
               <tr>
                 {columns.map(c => (
-                  <th key={c.key} className="p-2 border whitespace-nowrap text-left">{c.label}</th>
+                  <th key={c.key} className="p-2 border whitespace-nowrap text-left relative">
+                    <div className="flex items-center gap-1">
+                      <span>{c.label}</span>
+                      <button
+                        onClick={() => setOpenCol(openCol === c.key ? null : c.key)}
+                        className="text-xs text-gray-500 border rounded px-1"
+                      >▼</button>
+                    </div>
+                    {openCol === c.key && (
+                      <div className="absolute left-0 top-full z-30 bg-white border rounded shadow p-2 w-48 max-h-60 overflow-auto">
+                        {(columnValues[c.key] || []).slice(0, 100).map(v => (
+                          <label key={v} className="flex items-center gap-1 text-xs py-0.5">
+                            <input
+                              type="checkbox"
+                              checked={(filters[c.key] || new Set()).has(v)}
+                              onChange={e => {
+                                setFilters(f => {
+                                  const set = new Set(f[c.key] || [])
+                                  if (e.target.checked) set.add(v); else set.delete(v)
+                                  return { ...f, [c.key]: set }
+                                })
+                              }}
+                            />
+                            <span>{v || '(空)'}</span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </th>
                 ))}
               </tr>
             </thead>
+            <tbody>
+              {visible.map(r => (
+                <tr
+                  key={r.id}
+                  style={{ ...rowStyle(r), height: ROW_H }}
+                >
+                  {columns.map(c => (
+                    <td key={c.key} className="p-1 border">
+                      <input
+                        disabled={readOnly}
+                        value={displayValue(c.key, r.data[c.key])}
+                        onChange={e => saveCell(r, c.key, e.target.value)}
+                        className="w-full bg-transparent outline-none"
+                      />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
           </table>
-
-          <div style={{ position: 'absolute', top: 34, left: 0, right: 0 }}>
-            <table className="min-w-full text-sm">
-              <tbody>
-                {visibleRows.map(r => (
-                  <tr key={r.id} style={{ ...rowStyle(r), height: ROW_H }}>
-                    {columns.map(c => (
-                      <td key={c.key} className="p-1 border">
-                        <input
-                          disabled={readOnly}
-                          value={displayValue(c.key, r.data[c.key])}
-                          onChange={e => saveCell(r, c.key, e.target.value)}
-                          className="w-full bg-transparent outline-none"
-                        />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
         </div>
       </div>
     </div>
