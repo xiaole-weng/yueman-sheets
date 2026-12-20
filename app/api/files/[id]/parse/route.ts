@@ -27,10 +27,19 @@ function extractConditions(xml: string) {
   return conditions
 }
 
+function excelDateToStr(n: number): string {
+  const d = new Date(Math.round((n - 25569) * 86400 * 1000))
+  return d.toISOString().slice(0, 10)
+}
+
 function cellToValue(v: any): any {
   if (v == null) return ''
-  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v
-  if (v instanceof Date) return v.toISOString()
+  if (typeof v === 'number') {
+    if (v > 40000 && v < 60000) return excelDateToStr(v)
+    return v
+  }
+  if (typeof v === 'string' || typeof v === 'boolean') return v
+  if (v instanceof Date) return v.toISOString().slice(0, 10)
   if (typeof v === 'object') {
     if ('result' in v) return cellToValue(v.result)
     if ('text' in v) return v.text
@@ -82,7 +91,6 @@ async function parseFile(id: number) {
       return
     }
 
-    // 1) JSZip 读元数据
     let sheetMeta: Record<string, { merges: string[]; colWidths: Record<string, number>; conditions: any[] }> = {}
     try {
       const zip = await JSZip.loadAsync(buf)
@@ -108,7 +116,6 @@ async function parseFile(id: number) {
       console.warn('元数据解析失败', e)
     }
 
-    // 2) ExcelJS 流式读行
     const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buf), {
       entries: 'emit',
       sharedStrings: 'cache',

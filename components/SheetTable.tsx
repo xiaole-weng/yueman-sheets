@@ -1,27 +1,16 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 type Col = { key: string; label: string }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number }
 type Condition = { ref?: string; formulae?: string[]; style?: any }
 
-const fillMap: Record<string, string> = {
-  FFC6EFCE: '#c6efce',
-  FFFFEB9C: '#ffeb9c',
-  FFFFFF00: '#ffff00',
-}
-
-function colorFromFill(style: any): string | undefined {
-  const argb = style?.fill?.fgColor?.argb || style?.fill?.bgColor?.argb
-  if (!argb) return undefined
-  const hex = String(argb).replace('#', '').slice(-6).toUpperCase()
-  return fillMap[hex] || `#${hex}`
-}
-
-function colorFromFont(style: any): string | undefined {
-  const argb = style?.font?.color?.argb
-  if (!argb) return undefined
-  return `#${String(argb).replace('#', '').slice(-6)}`
+function colorForRule(rule: Condition): { bg?: string; color?: string } {
+  const f = rule.formulae?.[0] || ''
+  if (f.includes('✅')) return { bg: '#c6efce' }
+  if (f.includes('❌')) return { bg: '#ffeb9c' }
+  if (f.includes('🟢')) return { color: '#1d4ed8' }
+  return {}
 }
 
 export function SheetTable({
@@ -36,6 +25,9 @@ export function SheetTable({
   const [total, setTotal] = useState(0)
   const [offset, setOffset] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [query, setQuery] = useState('')
+  const [filterCol, setFilterCol] = useState('')
+  const [filterVal, setFilterVal] = useState('')
   const PAGE = 200
 
   async function load(off: number) {
@@ -75,18 +67,39 @@ export function SheetTable({
       const colIdx = m[1].charCodeAt(0) - 65
       const key = `col_${colIdx}`
       if (String(row.data[key] ?? '') === m[2]) {
-        const bg = colorFromFill(rule.style)
-        const color = colorFromFont(rule.style)
-        if (bg) style = { ...style, backgroundColor: bg }
-        if (color) style = { ...style, color }
+        const c = colorForRule(rule)
+        if (c.bg) style = { ...style, backgroundColor: c.bg }
+        if (c.color) style = { ...style, color: c.color }
       }
     }
     return style
   }
 
+  const displayed = useMemo(() => rows.filter(r => {
+    if (query && !columns.some(c => String(r.data[c.key] ?? '').includes(query))) return false
+    if (filterCol && filterVal && String(r.data[filterCol] ?? '') !== filterVal) return false
+    return true
+  }), [rows, query, filterCol, filterVal, columns])
+
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex items-center gap-2 flex-wrap text-sm">
+        <input
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder="查找…"
+          className="border rounded px-2 py-1"
+        />
+        <select value={filterCol} onChange={e => setFilterCol(e.target.value)} className="border rounded px-2 py-1">
+          <option value="">筛选列</option>
+          {columns.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
+        </select>
+        <input
+          value={filterVal}
+          onChange={e => setFilterVal(e.target.value)}
+          placeholder="筛选值"
+          className="border rounded px-2 py-1"
+        />
         <button disabled={offset === 0 || loading} onClick={() => load(Math.max(0, offset - PAGE))} className="border rounded px-2 py-1">上一页</button>
         <button disabled={offset + PAGE >= total || loading} onClick={() => load(offset + PAGE)} className="border rounded px-2 py-1">下一页</button>
         <span className="text-gray-500">第 {offset + 1} - {Math.min(offset + PAGE, total)} 行 / 共 {total} 行</span>
@@ -101,7 +114,7 @@ export function SheetTable({
             </tr>
           </thead>
           <tbody>
-            {rows.map(r => (
+            {displayed.map(r => (
               <tr key={r.id}>
                 {columns.map(c => (
                   <td key={c.key} className="p-1 border" style={rowStyle(r)}>
