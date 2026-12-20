@@ -24,9 +24,11 @@ export default function FileDetailPage() {
 
   useEffect(() => {
     load()
-    const timer = setInterval(load, 3000)
+    const timer = setInterval(() => {
+      if (!file || file.parseStatus === 'parsing') load()
+    }, 2000)
     return () => clearInterval(timer)
-  }, [id])
+  }, [id, file?.parseStatus])
 
   if (!file) return <div className="p-6">加载中…</div>
 
@@ -40,6 +42,7 @@ export default function FileDetailPage() {
       </div>
 
       {file.parseStatus === 'parsing' && <div className="text-sm text-blue-600">正在解析…</div>}
+      {file.parseStatus === 'done' && <div className="text-sm text-green-600">解析完成</div>}
       {file.parseStatus === 'error' && <div className="text-sm text-red-600">解析失败：{file.parseError}</div>}
 
       <div className="flex gap-1 flex-wrap">
