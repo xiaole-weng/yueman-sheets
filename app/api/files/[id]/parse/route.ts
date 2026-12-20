@@ -169,9 +169,13 @@ async function parseFile(id: number) {
             const label = String(obj[key] ?? '').trim() || `列${c + 1}`
             columns.push({ key, label })
           }
+          if (!columns.some(c => c.key === 'col_status')) {
+            columns.push({ key: 'col_status', label: '状态' })
+          }
           await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
         } else {
           if (Object.values(obj).some(v => String(v ?? '').trim() !== '')) {
+            if (!('col_status' in obj)) obj['col_status'] = ''
             buffer.push(obj)
             if (buffer.length >= 500) await flush()
           }
