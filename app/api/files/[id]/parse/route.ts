@@ -169,15 +169,18 @@ async function parseFile(id: number) {
             const label = String(obj[key] ?? '').trim() || `列${c + 1}`
             columns.push({ key, label })
           }
-          if (!columns.some(c => c.key === 'col_10')) {
-            columns.push({ key: 'col_10', label: '状态' })
-          } else {
+
+          // 状态列兜底：优先 col_status，其次 col_10；都没有就追加 col_status
+          if (!columns.some(c => c.key === 'col_status') && !columns.some(c => c.key === 'col_10')) {
+            columns.push({ key: 'col_status', label: '状态' })
+          } else if (columns.some(c => c.key === 'col_10')) {
             columns = columns.map(c => c.key === 'col_10' ? { ...c, label: c.label || '状态' } : c)
           }
+
           await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
         } else {
           if (Object.values(obj).some(v => String(v ?? '').trim() !== '')) {
-            if (!('col_10' in obj)) obj['col_10'] = ''
+            if (!('col_status' in obj) && !('col_10' in obj)) obj['col_status'] = ''
             buffer.push(obj)
             if (buffer.length >= 500) await flush()
           }
