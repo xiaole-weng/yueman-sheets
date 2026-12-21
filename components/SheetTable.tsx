@@ -7,17 +7,8 @@ type Row = { id: number; rowIndex: number; data: Record<string, any>; version: n
 const ROW_H = 34
 const BLANK_COUNT = 20
 const COLOR_PALETTE = [
-  '#C00000',
-  '#FF0000',
-  '#FFC000',
-  '#FFFF00',
-  '#92D050',
-  '#00B050',
-  '#00B0F0',
-  '#0070C0',
-  '#002060',
-  '#7030A0',
-  '#000000',
+  '#C00000','#FF0000','#FFC000','#FFFF00','#92D050',
+  '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
 ]
 
 export function SheetTable({
@@ -45,6 +36,8 @@ export function SheetTable({
   const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
   const [rangeStart, setRangeStart] = useState<{ r: number; c: number } | null>(null)
   const [rangeEnd, setRangeEnd] = useState<{ r: number; c: number } | null>(null)
+  const [selecting, setSelecting] = useState(false)
+  const [merges, setMerges] = useState<string[]>([])
   const boxRef = useRef<HTMLDivElement>(null)
   const clip = useRef<string>('')
 
@@ -58,14 +51,26 @@ export function SheetTable({
     setLoading(false)
   }
 
+  async function loadMerges() {
+    const res = await fetch(`/api/files/${sheetId}`)
+    if (res.ok) {
+      const data = await res.json()
+      const s = data.file?.sheets?.find((x: any) => x.id === sheetId)
+      if (s?.merges) setMerges(s.merges)
+    }
+  }
+
   useEffect(() => { loadAll() }, [sheetId])
+  useEffect(() => { loadMerges() }, [sheetId])
 
   useEffect(() => {
     const el = boxRef.current
     if (!el) return
     setViewH(el.clientHeight)
     const onResize = () => setViewH(el.clientHeight)
+    const onUp = () => { setSelecting(false); setRangeStart(null) }
     window.addEventListener('resize', onResize)
+    window.addEventListener('mouseup', onUp)
     const onClick = (e: MouseEvent) => {
       const t = e.target as HTMLElement
       if (!t.closest('.sheet-filter-panel')) setOpenCol(null)
@@ -73,6 +78,7 @@ export function SheetTable({
     document.addEventListener('mousedown', onClick)
     return () => {
       window.removeEventListener('resize', onResize)
+      window.removeEventListener('mouseup', onUp)
       document.removeEventListener('mousedown', onClick)
     }
   }, [])
@@ -186,10 +192,7 @@ export function SheetTable({
 
   async function addColumn() {
     if (readOnly) return
-    if (!selectedCol) {
-      alert('请先点击表头选中一列')
-      return
-    }
+    if (!selectedCol) return alert('请先点击表头选中一列')
     const label = prompt('新列名')
     if (!label) return
     const idx = cols.findIndex(c => c.key === selectedCol) + 1
@@ -225,7 +228,10 @@ export function SheetTable({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ref }),
     }).then(r => r.json()).then(d => {
-      if (d.merges) alert('已合并 ' + ref)
+      if (d.merges) {
+        setMerges(d.merges)
+        alert('已合并 ' + ref)
+      }
     })
   }
 
@@ -329,6 +335,8 @@ export function SheetTable({
 
   const isDateCol = (c: Col) => c.label.includes('日期') || c.label.includes('时间')
 
+  const mergedSet = useMemo(() => new Set(merges), [merges])
+
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2 flex-wrap text-sm">
@@ -381,12 +389,12 @@ export function SheetTable({
                   <th
                     key={c.key}
                     className={`p-2 border text-left relative ${selectedCol === c.key ? 'bg-blue-100' : ''}`}
-                    onClick={() => setSelectedCol(c.key)}
+                    onClick={() => { setSelectedCol(c.key); calcSummary(c) }}
                   >
                     <div className="flex items-center gap-1">
-                      <button className="cursor-pointer" onClick={() => calcSummary(c)}>{c.label}</button>
+                      <span>{c.label}</span>
                       <button
-                        onClick={() => { setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter('') }}
+                        onClick={e => { e.stopPropagation(); setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter('') }}
                         className="text-xs text-gray-500 border rounded px-1"
                       >▼</button>
                     </div>
@@ -506,12 +514,14 @@ export function SheetTable({
                       r.rowIndex <= Math.max(rangeStart.r, rangeEnd.r) &&
                       ci >= Math.min(rangeStart.c, rangeEnd.c) &&
                       ci <= Math.max(rangeStart.c, rangeEnd.c)
+                    const ref = `${String.fromCharCode(65 + ci)}${r.rowIndex + 1}`
+                    const isMergedStart = Array.from(mergedSet).some(m => m.startsWith(ref + ':'))
                     return (
                       <td
                         key={c.key}
                         className={`p-1 border ${inRange ? 'bg-yellow-100' : ''}`}
-                        onMouseDown={() => { setRangeStart({ r: r.rowIndex, c: ci }); setRangeEnd({ r: r.rowIndex, c: ci }) }}
-                        onMouseEnter={() => { if (rangeStart) setRangeEnd({ r: r.rowIndex, c: ci }) }}
+                        onMouseDown={() => { setRangeStart({ r: r.rowIndex, c: ci }); setRangeEnd({ r: r.rowIndex, c: ci }); setSelecting(true) }}
+                        onMouseEnter={() => { if (selecting && rangeStart) setRangeEnd({ r: r.rowIndex, c: ci }) }}
                       >
                         {c.key === 'col_status' ? (
                           <select
