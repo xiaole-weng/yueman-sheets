@@ -170,8 +170,8 @@ async function parseFile(id: number) {
             columns.push({ key, label })
           }
 
-          // 状态列兜底：优先 col_status，其次 col_10；都没有就追加 col_status
-          if (!columns.some(c => c.key === 'col_status') && !columns.some(c => c.key === 'col_10')) {
+          const hasStatus = columns.some(c => c.key === 'col_status') || columns.some(c => c.key === 'col_10')
+          if (!hasStatus) {
             columns.push({ key: 'col_status', label: '状态' })
           } else if (columns.some(c => c.key === 'col_10')) {
             columns = columns.map(c => c.key === 'col_10' ? { ...c, label: c.label || '状态' } : c)
