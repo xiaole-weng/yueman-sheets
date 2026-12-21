@@ -60,8 +60,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
   if (!file.data) return Response.json({ error: '缺少原文件' }, { status: 400 })
 
-  if (file.parseStatus === 'parsing' || file.parseStatus === 'done') {
-    return Response.json({ ok: true, status: file.parseStatus })
+  if (file.parseStatus === 'parsing') {
+    return Response.json({ ok: true, status: 'parsing' })
+  }
+  if (file.parseStatus === 'done' && file.parsed) {
+    return Response.json({ ok: true, status: 'done' })
   }
 
   await prisma.excelFile.update({
@@ -133,6 +136,8 @@ async function parseFile(id: number) {
       let columns: { key: string; label: string }[] = []
       let rowIndex = 0
       let buffer: any[] = []
+      let statusKeyDetected: string | null = null
+      let statusDetected = false
 
       const sheet = await prisma.excelSheet.create({
         data: {
@@ -170,20 +175,32 @@ async function parseFile(id: number) {
             const label = String(obj[key] ?? '').trim() || `列${c + 1}`
             columns.push({ key, label })
           }
-
-          const hasCol10 = columns.some(c => c.key === 'col_10')
-          const hasStatus = columns.some(c => c.key === 'col_status')
-
-          if (!hasCol10 && !hasStatus) {
-            columns.push({ key: 'col_status', label: '状态' })
-          } else if (hasCol10) {
-            columns = columns.map(c => c.key === 'col_10' ? { ...c, label: '状态' } : c)
-          }
-
           await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
         } else {
+          if (!statusDetected) {
+            const counts: Record<string, number> = {}
+            Object.keys(obj).forEach(k => {
+              const v = String(obj[k] ?? '')
+              if (v === '✅' || v === '❌' || v === '🟢') counts[k] = (counts[k] || 0) + 1
+            })
+            const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]
+            if (best) {
+              statusKeyDetected = best[0]
+              statusDetected = true
+              columns = columns.map(c =>
+                c.key === statusKeyDetected ? { ...c, key: 'col_status', label: '状态' } : c
+              )
+              await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
+            }
+          }
+
+          if (statusKeyDetected) {
+            obj['col_status'] = obj[statusKeyDetected] ?? ''
+          } else if (!('col_status' in obj)) {
+            obj['col_status'] = ''
+          }
+
           if (Object.values(obj).some(v => String(v ?? '').trim() !== '')) {
-            if (!('col_status' in obj) && !('col_10' in obj)) obj['col_status'] = ''
             buffer.push(obj)
             if (buffer.length >= 500) await flush()
           }
