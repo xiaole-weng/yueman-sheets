@@ -107,7 +107,8 @@ async function parseFile(id: number) {
         let cm
         while ((cm = colRegex.exec(xml))) {
           const min = Number(cm[1]), max = Number(cm[2]), w = Number(cm[3])
-          for (let c = min; c <= max; c++) colWidths[`col_${c - 1}`] = w
+          const cap = Math.min(max, 60)
+          for (let c = min; c <= cap; c++) colWidths[`col_${c - 1}`] = w
         }
 
         sheetMeta[`sheet_${i}`] = { merges, colWidths, conditions: extractConditions(xml) }
@@ -170,11 +171,13 @@ async function parseFile(id: number) {
             columns.push({ key, label })
           }
 
-          const hasStatus = columns.some(c => c.key === 'col_status') || columns.some(c => c.key === 'col_10')
-          if (!hasStatus) {
+          const hasCol10 = columns.some(c => c.key === 'col_10')
+          const hasStatus = columns.some(c => c.key === 'col_status')
+
+          if (!hasCol10 && !hasStatus) {
             columns.push({ key: 'col_status', label: '状态' })
-          } else if (columns.some(c => c.key === 'col_10')) {
-            columns = columns.map(c => c.key === 'col_10' ? { ...c, label: c.label || '状态' } : c)
+          } else if (hasCol10) {
+            columns = columns.map(c => c.key === 'col_10' ? { ...c, label: '状态' } : c)
           }
 
           await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
