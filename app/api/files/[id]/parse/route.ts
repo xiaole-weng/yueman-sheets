@@ -184,7 +184,7 @@ async function parseFile(id: number) {
               if (v === '✅' || v === '❌' || v === '🟢') counts[k] = (counts[k] || 0) + 1
             })
             const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]
-            if (best) {
+            if (best && best[1] >= 1) {
               statusKeyDetected = best[0]
               statusDetected = true
               columns = columns.map(c =>
