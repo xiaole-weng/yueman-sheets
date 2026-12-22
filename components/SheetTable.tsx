@@ -11,18 +11,6 @@ const COLOR_PALETTE = [
   '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
 ]
 
-function parseDate(v: string) {
-  const m = String(v ?? '').match(/^(\d{4})[\/\-年](\d{1,2})(?:[\/\-月](\d{1,2}))?/)
-  if (!m) return null
-  return { y: Number(m[1]), mo: Number(m[2]), d: m[3] ? Number(m[3]) : null }
-}
-
-function parseClipboardText(text: string): string[][] {
-  const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
-  while (rows.length && rows[rows.length - 1] === '') rows.pop()
-  return rows.map(r => r.split('\t'))
-}
-
 export function SheetTable({
   sheetId, columns, conditions, readOnly,
 }: {
@@ -51,9 +39,7 @@ export function SheetTable({
   const [allSelected, setAllSelected] = useState(false)
   const [history, setHistory] = useState<any[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
-  const [expanded, setExpanded] = useState<Set<string>>(new Set()) // 日期树展开状态
   const boxRef = useRef<HTMLDivElement>(null)
-  const activeCellRef = useRef<HTMLInputElement | null>(null)
 
   async function loadAll() {
     setLoading(true)
@@ -294,23 +280,24 @@ export function SheetTable({
     !searchFilter || v.includes(searchFilter)
   )
 
-  const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
-
-  const dateGroups = useMemo(() => {
-    if (!openCol) return {}
-    const map: Record<number, Record<number, Record<number, number>>> = {}
-    rows.forEach(r => {
-      const p = parseDate(String(r.data[openCol] ?? ''))
-      if (!p) return
-      map[p.y] = map[p.y] || {}
-      map[p.y][p.mo] = map[p.y][p.mo] || {}
-      const dKey = p.d ?? 0
-      map[p.y][p.mo][dKey] = (map[p.y][p.mo][dKey] || 0) + 1
+  function groupDates(rowsIn: Row[], key: string) {
+    const map: Record<string, Record<string, Record<string, number>>> = {}
+    rowsIn.forEach(r => {
+      const v = String(r.data[key] ?? '')
+      const m = v.match(/^(\d{4})\/(\d{2})\/(\d{2})/)
+      if (!m) return
+      const y = m[1], mo = m[2], d = m[3]
+      map[y] = map[y] || {}
+      map[y][mo] = map[y][mo] || {}
+      map[y][mo][d] = (map[y][mo][d] || 0) + 1
     })
     return map
-  }, [rows, openCol])
+  }
 
-  const dateYears = useMemo(() => Object.keys(dateGroups).map(Number).sort((a, b) => a - b), [dateGroups])
+  const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
+  const dateGroups = openCol && isDateCol(cols.find(c => c.key === openCol) || { key: '', label: '' })
+    ? groupDates(rows, openCol)
+    : {}
 
   function setDateFilterSet(key: string, vals: string[], checked: boolean) {
     setFilters(f => {
@@ -320,74 +307,8 @@ export function SheetTable({
     })
   }
 
-  function toggleExpand(key: string) {
-    setExpanded(prev => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
-
-  // ===== 粘贴支持 =====
-  async function handlePaste(e: React.ClipboardEvent) {
-    if (readOnly) return
-    const text = e.clipboardData.getData('text/plain')
-    if (!text) return
-    const matrix = parseClipboardText(text)
-    if (!matrix.length) return
-    e.preventDefault()
-
-    // 确定起始位置：当前选中的行/列
-    const startRowIdx = selectedRow != null
-      ? displayed.findIndex(r => r.id === selectedRow)
-      : 0
-    const startColIdx = selectedCol != null
-      ? cols.findIndex(c => c.key === selectedCol)
-      : 0
-    if (startRowIdx < 0 || startColIdx < 0) return
-
-    // 整表粘贴：从第一行第一列开始且数据量大于现有行数时，先清空再写入
-    const isFullPaste = startRowIdx === 0 && startColIdx === 0 && matrix.length > displayed.length
-    if (isFullPaste) {
-      await fetch('/api/rows/clear', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId }),
-      })
-    }
-
-    const payload: any[] = []
-    for (let i = 0; i < matrix.length; i++) {
-      const targetRow = isFullPaste ? null : displayed[startRowIdx + i]
-      const data: Record<string, any> = { ...(targetRow?.data || {}) }
-      for (let j = 0; j < matrix[i].length; j++) {
-        const col = cols[startColIdx + j]
-        if (!col) continue
-        data[col.key] = matrix[i][j]
-      }
-      payload.push({ id: targetRow?.id, data })
-    }
-
-    await fetch('/api/rows/batch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId, rows: payload }),
-    })
-    await loadAll()
-  }
-
-  function handleCopy(e: React.ClipboardEvent) {
-    if (selectedRow == null || selectedCol == null) return
-    const row = rows.find(r => r.id === selectedRow)
-    if (!row) return
-    const val = row.data[selectedCol] ?? ''
-    e.clipboardData.setData('text/plain', String(val))
-    e.preventDefault()
-  }
-
   return (
-    <div className="space-y-2" onPaste={handlePaste} onCopy={handleCopy} tabIndex={-1}>
+    <div className="space-y-2">
       <div className="flex items-center gap-2 flex-wrap text-sm">
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="查找…" className="border rounded px-2 py-1" />
         <label className="flex items-center gap-1">
@@ -504,40 +425,30 @@ export function SheetTable({
                             </div>
                             {isDateCol(c) ? (
                               <div className="max-h-48 overflow-auto">
-                                {dateYears.map(y => {
-                                  const months = dateGroups[y]
+                                {Object.entries(dateGroups).map(([y, months]) => {
                                   const yearVals = Object.entries(months).flatMap(([mo, days]) =>
-                                    Object.keys(days).map(d => `${y}/${String(Number(mo)).padStart(2, '0')}/${String(Number(d)).padStart(2, '0')}`)
+                                    Object.keys(days).map(d => `${y}/${mo}/${d}`)
                                   )
-                                  const yKey = `y-${y}`
                                   return (
                                     <div key={y}>
-                                      <div className="flex items-center gap-1 text-xs">
-                                        <button type="button" onClick={() => toggleExpand(yKey)} className="w-4">
-                                          {expanded.has(yKey) ? '▾' : '▸'}
-                                        </button>
+                                      <label className="flex items-center gap-1 text-xs">
                                         <input type="checkbox" onChange={e => setDateFilterSet(c.key, yearVals, e.target.checked)} />
-                                        <span>{y}年 ({yearVals.length})</span>
-                                      </div>
-                                      {expanded.has(yKey) && Object.keys(months).map(Number).sort((a, b) => a - b).map(mo => {
-                                        const days = months[mo]
-                                        const monthVals = Object.keys(days).map(d => `${y}/${String(mo).padStart(2, '0')}/${String(Number(d)).padStart(2, '0')}`)
-                                        const mKey = `m-${y}-${mo}`
+                                        {y}年
+                                      </label>
+                                      {Object.entries(months).map(([mo, days]) => {
+                                        const monthVals = Object.keys(days).map(d => `${y}/${mo}/${d}`)
                                         return (
-                                          <div key={mo} className="ml-4">
-                                            <div className="flex items-center gap-1 text-xs">
-                                              <button type="button" onClick={() => toggleExpand(mKey)} className="w-4">
-                                                {expanded.has(mKey) ? '▾' : '▸'}
-                                              </button>
+                                          <div key={mo} className="ml-3">
+                                            <label className="flex items-center gap-1 text-xs">
                                               <input type="checkbox" onChange={e => setDateFilterSet(c.key, monthVals, e.target.checked)} />
-                                              <span>{mo}月 ({monthVals.length})</span>
-                                            </div>
-                                            {expanded.has(mKey) && Object.keys(days).map(Number).sort((a, b) => a - b).map(d => {
-                                              const val = `${y}/${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`
+                                              {Number(mo)}月 ({Object.values(days).reduce((a, b) => a + b, 0)})
+                                            </label>
+                                            {Object.entries(days).map(([d, cnt]) => {
+                                              const val = `${y}/${mo}/${d}`
                                               return (
-                                                <label key={d} className="flex items-center gap-1 text-xs ml-4">
+                                                <label key={d} className="flex items-center gap-1 text-xs ml-3">
                                                   <input type="checkbox" checked={(filters[c.key] || new Set()).has(val)} onChange={e => setDateFilterSet(c.key, [val], e.target.checked)} />
-                                                  {d}日 ({days[d]})
+                                                  {Number(d)}日 ({cnt})
                                                 </label>
                                               )
                                             })}
@@ -618,7 +529,6 @@ export function SheetTable({
                           disabled={readOnly}
                           value={displayValue(c.key, r.data[c.key])}
                           onChange={e => saveCell(r, c.key, e.target.value)}
-                          onFocus={() => { setSelectedRow(r.id); setSelectedCol(c.key) }}
                           className="w-full bg-transparent outline-none"
                         />
                       )}
