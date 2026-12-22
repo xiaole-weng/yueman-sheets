@@ -1,374 +1,646 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-type Column = {
-  key: string
-  title?: string
-  name?: string
-  width?: number
-  [k: string]: any
-}
+type Col = { key: string; label: string; width?: number }
+type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
 
-type Props = {
-  sheetId: number
-  columns: Column[]
-  conditions?: any[]
-  readOnly?: boolean
-  pageId?: number
-  mode?: 'sheet' | 'page'
-}
+const ROW_H = 34
+const BLANK_COUNT = 20
+const COLOR_PALETTE = [
+  '#C00000','#FF0000','#FFC000','#FFFF00','#92D050',
+  '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
+]
 
-type RowData = Record<string, any>
-
-type TreeNode = {
-  key: string
-  label: string
-  count: number
-  level: 'year' | 'month' | 'day' | 'other'
-  order: number
-  children: TreeNode[]
-}
-
-function parseDateParts(raw: string) {
-  const s = String(raw ?? '').trim()
-  const m = s.match(/^(\d{4})\s*[年\-\/]\s*(\d{1,2})\s*(?:[月\-\/]\s*(\d{1,2})\s*日?)?/)
+function parseDate(v: string) {
+  const m = String(v ?? '').match(/^(\d{4})[\/\-年](\d{1,2})(?:[\/\-月](\d{1,2}))?/)
   if (!m) return null
-  return {
-    year: Number(m[1]),
-    month: Number(m[2]),
-    day: m[3] ? Number(m[3]) : null,
-  }
-}
-
-function buildDateTree(values: { value: string; count: number }[]): TreeNode[] {
-  const yearMap = new Map<number, Map<number, Map<number | null, number>>>()
-  for (const { value, count } of values) {
-    const p = parseDateParts(value)
-    if (!p) continue
-    if (!yearMap.has(p.year)) yearMap.set(p.year, new Map())
-    const months = yearMap.get(p.year)!
-    if (!months.has(p.month)) months.set(p.month, new Map())
-    const days = months.get(p.month)!
-    const dayKey = p.day ?? null
-    days.set(dayKey, (days.get(dayKey) ?? 0) + count)
-  }
-
-  const years = Array.from(yearMap.keys()).sort((a, b) => a - b)
-  return years.map((year) => {
-    const monthsMap = yearMap.get(year)!
-    const monthKeys = Array.from(monthsMap.keys()).sort((a, b) => a - b)
-    const monthNodes: TreeNode[] = monthKeys.map((month) => {
-      const daysMap = monthsMap.get(month)!
-      const dayKeys = Array.from(daysMap.keys()).sort((a, b) => {
-        if (a === null) return 1
-        if (b === null) return -1
-        return a - b
-      })
-      const monthCount = dayKeys.reduce((sum, d) => sum + (daysMap.get(d) ?? 0), 0)
-      const dayNodes: TreeNode[] = dayKeys
-        .filter((d): d is number => d !== null)
-        .map((day) => ({
-          key: `${year}-${month}-${day}`,
-          label: `${day}日`,
-          count: daysMap.get(day) ?? 0,
-          level: 'day',
-          order: day,
-          children: [],
-        }))
-      return {
-        key: `${year}-${month}`,
-        label: `${month}月`,
-        count: monthCount,
-        level: 'month',
-        order: month,
-        children: dayNodes,
-      }
-    })
-    const yearCount = monthNodes.reduce((sum, m) => sum + m.count, 0)
-    return {
-      key: `${year}`,
-      label: `${year}年`,
-      count: yearCount,
-      level: 'year',
-      order: year,
-      children: monthNodes,
-    }
-  })
+  return { y: Number(m[1]), mo: Number(m[2]), d: m[3] ? Number(m[3]) : null }
 }
 
 function parseClipboardText(text: string): string[][] {
   const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
   while (rows.length && rows[rows.length - 1] === '') rows.pop()
-  return rows.map((r) => r.split('\t'))
+  return rows.map(r => r.split('\t'))
 }
 
-function readClipboard(clipboardData: DataTransfer): string[][] {
-  const text = clipboardData.getData('text/plain')
-  if (text) return parseClipboardText(text)
-  const html = clipboardData.getData('text/html')
-  if (html) {
-    const doc = new DOMParser().parseFromString(html, 'text/html')
-    return Array.from(doc.querySelectorAll('tr')).map((tr) =>
-      Array.from(tr.querySelectorAll('th,td')).map((td) => (td.textContent ?? '').trim())
-    )
-  }
-  return []
-}
+export function SheetTable({
+  sheetId, columns, conditions, readOnly,
+}: {
+  sheetId: number
+  columns: Col[]
+  conditions: any[]
+  readOnly: boolean
+}) {
+  const [cols, setCols] = useState<Col[]>(columns)
+  const [rows, setRows] = useState<Row[]>([])
+  const [loading, setLoading] = useState(false)
+  const [query, setQuery] = useState('')
+  const [showYear, setShowYear] = useState(false)
+  const [filters, setFilters] = useState<Record<string, Set<string>>>({})
+  const [colorFilter, setColorFilter] = useState<'none' | 'green' | 'red' | null>(null)
+  const [openCol, setOpenCol] = useState<string | null>(null)
+  const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
+  const [searchFilter, setSearchFilter] = useState('')
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewH, setViewH] = useState(600)
+  const [selectedRow, setSelectedRow] = useState<number | null>(null)
+  const [selectedCol, setSelectedCol] = useState<string | null>(null)
+  const [editingCol, setEditingCol] = useState<string | null>(null)
+  const [flashRow, setFlashRow] = useState<number | null>(null)
+  const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
+  const [allSelected, setAllSelected] = useState(false)
+  const [history, setHistory] = useState<any[]>([])
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set()) // 日期树展开状态
+  const boxRef = useRef<HTMLDivElement>(null)
+  const activeCellRef = useRef<HTMLInputElement | null>(null)
 
-export function SheetTable({ sheetId, columns, readOnly, pageId, mode = 'sheet' }: Props) {
-  const [rows, setRows] = useState<RowData[]>([])
-  const [loading, setLoading] = useState(true)
-  const [selection, setSelection] = useState<{ row: number; col: number } | null>(null)
-  const [filterOpen, setFilterOpen] = useState(false)
-  const [filterValues, setFilterValues] = useState<{ value: string; count: number }[]>([])
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [selectedFilter, setSelectedFilter] = useState<Set<string>>(new Set())
-  const containerRef = useRef<HTMLDivElement>(null)
-
-  const safeColumns = useMemo<Column[]>(() => {
-    if (columns && columns.length > 0) return columns
-    if (mode === 'page') {
-      return [
-        { key: 'col0', title: 'A', width: 140 },
-        { key: 'col1', title: 'B', width: 140 },
-        { key: 'col2', title: 'C', width: 140 },
-      ]
-    }
-    return []
-  }, [columns, mode])
-
-  async function loadRows() {
+  async function loadAll() {
     setLoading(true)
-    try {
-      const q = mode === 'page' && pageId ? `?pageId=${pageId}` : `?sheetId=${sheetId}`
-      const res = await fetch(`/api/rows${q}`)
-      if (res.ok) {
-        const data = await res.json()
-        setRows(data.rows || [])
-      }
-    } finally {
-      setLoading(false)
+    const res = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=100000`)
+    if (res.ok) {
+      const data = await res.json()
+      setRows(data.rows || [])
+    }
+    setLoading(false)
+  }
+
+  useEffect(() => { loadAll() }, [sheetId])
+
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    setViewH(el.clientHeight)
+    const onResize = () => setViewH(el.clientHeight)
+    window.addEventListener('resize', onResize)
+    const onClick = (e: MouseEvent) => {
+      const t = e.target as HTMLElement
+      if (!t.closest('.sheet-filter-panel')) setOpenCol(null)
+      if (!t.closest('th')) setSelectedCol(null)
+    }
+    document.addEventListener('mousedown', onClick)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('mousedown', onClick)
+    }
+  }, [])
+
+  function saveCell(row: Row, key: string, value: any) {
+    if (readOnly) return
+    const next = { ...row, data: { ...row.data, [key]: value } }
+    setRows(rs => rs.map(r => r.id === row.id ? next : r))
+    fetch(`/api/rows/${row.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: next.data, version: row.version }),
+    }).then(r => r.json()).then(d => {
+      if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
+    })
+  }
+
+  function statusOf(row: Row) {
+    return String(row.data['col_status'] ?? '')
+  }
+
+  function rowStyle(row: Row): React.CSSProperties {
+    const s = statusOf(row)
+    const styles = (row.data.__styles || {}) as Record<string, any>
+    const base: React.CSSProperties = {}
+    if (s === '✅') base.backgroundColor = '#c6efce'
+    if (s === '❌') {
+      base.color = '#dc2626'
+      base.fontWeight = 700
+    }
+    if (s === '🟢') base.color = '#1d4ed8'
+    const first = Object.values(styles)[0] as any
+    if (first?.bg) base.backgroundColor = first.bg
+    if (first?.font) base.color = first.font
+    if (flashRow === row.id) base.backgroundColor = '#fde68a'
+    if (selectedRow === row.id || allSelected) base.backgroundColor = '#e0f2fe'
+    return base
+  }
+
+  function displayValue(key: string, v: any) {
+    if (!showYear && typeof v === 'string' && /^\d{4}\/\d{2}\/\d{2}/.test(v)) return v.slice(5)
+    return v ?? ''
+  }
+
+  const columnValues = useMemo(() => {
+    const map: Record<string, string[]> = {}
+    cols.forEach(c => {
+      const set = new Set<string>()
+      rows.forEach(r => set.add(String(r.data[c.key] ?? '')))
+      map[c.key] = Array.from(set).sort()
+    })
+    return map
+  }, [rows, cols])
+
+  const displayed = useMemo(() => rows.filter(r => {
+    if (query && !cols.some(c => String(r.data[c.key] ?? '').includes(query))) return false
+    for (const [k, set] of Object.entries(filters)) {
+      if (set.size > 0 && !set.has(String(r.data[k] ?? ''))) return false
+    }
+    if (colorFilter === 'none' && statusOf(r) !== '') return false
+    if (colorFilter === 'green' && statusOf(r) !== '✅') return false
+    if (colorFilter === 'red' && statusOf(r) !== '❌') return false
+    return true
+  }), [rows, query, filters, colorFilter, cols])
+
+  const blankRows: Row[] = useMemo(() => {
+    return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
+      id: -(i + 1),
+      rowIndex: displayed.length + i + 1,
+      data: Object.fromEntries(cols.map(c => [c.key, ''])),
+      version: 0,
+      _blank: true,
+    }))
+  }, [displayed.length, cols])
+
+  const allRows = [...displayed, ...blankRows]
+  const totalH = allRows.length * ROW_H
+  const start = Math.max(0, Math.floor(scrollTop / ROW_H) - 8)
+  const end = Math.min(allRows.length - 1, Math.ceil((scrollTop + viewH) / ROW_H) + 8)
+  const visible = allRows.slice(start, end + 1)
+
+  function flash(id: number) {
+    setFlashRow(id)
+    setTimeout(() => setFlashRow(null), 1200)
+  }
+
+  function calcSummary(c: Col) {
+    const raw = displayed.map(r => r.data[c.key])
+    const nums = raw.map(v => Number(v)).filter(n => !Number.isNaN(n) && String(n).trim() !== '')
+    const count = raw.filter(v => String(v ?? '').trim() !== '').length
+    const sum = nums.length ? nums.reduce((a, b) => a + b, 0) : null
+    const avg = nums.length ? sum! / nums.length : null
+    setSummary({ label: c.label, sum, avg, count })
+  }
+
+  async function clearAllRows() {
+    if (readOnly) return
+    if (!confirm('清除所有数据行内容？表头保留')) return
+    await fetch('/api/rows/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId }),
+    })
+    await loadAll()
+  }
+
+  async function addColumn() {
+    if (readOnly) return
+    if (!selectedCol) return alert('请先点击表头选中一列')
+    const label = prompt('新列名')
+    if (!label) return
+    const idx = cols.findIndex(c => c.key === selectedCol) + 1
+    const res = await fetch(`/api/sheets/${sheetId}/columns`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, index: idx }),
+    })
+    if (res.ok) {
+      const d = await res.json()
+      setCols(d.columns)
     }
   }
 
-  useEffect(() => {
-    loadRows()
-  }, [sheetId, pageId, mode])
-
-  // 构建日期筛选项
-  useEffect(() => {
-    const dateCol = safeColumns.find((c) => /date|日期|时间/i.test(c.key + (c.title || '')))
-    if (!dateCol) return
-    const map = new Map<string, number>()
-    for (const r of rows) {
-      const v = r.data?.[dateCol.key] ?? r[dateCol.key]
-      if (v == null || v === '') continue
-      const s = String(v)
-      if (!parseDateParts(s)) continue
-      map.set(s, (map.get(s) ?? 0) + 1)
+  async function deleteColumn() {
+    if (readOnly || !selectedCol) return
+    if (!confirm('删除选中列？')) return
+    const res = await fetch(`/api/sheets/${sheetId}/columns?key=${encodeURIComponent(selectedCol)}`, { method: 'DELETE' })
+    if (res.ok) {
+      const d = await res.json()
+      setCols(d.columns)
+      setSelectedCol(null)
     }
-    const vals = Array.from(map.entries()).map(([value, count]) => ({ value, count }))
-    setFilterValues(vals)
-    const tree = buildDateTree(vals)
-    setExpanded(new Set(tree.map((y) => y.key))) // 默认只展开年，月/日折叠
-  }, [rows, safeColumns])
+  }
 
-  const dateTree = useMemo(() => buildDateTree(filterValues), [filterValues])
-
-  const displayedRows = useMemo(() => {
-    if (selectedFilter.size === 0) return rows
-    return rows.filter((r) => {
-      const dateCol = safeColumns.find((c) => /date|日期|时间/i.test(c.key + (c.title || '')))
-      if (!dateCol) return true
-      const s = String(r.data?.[dateCol.key] ?? r[dateCol.key] ?? '')
-      return selectedFilter.has(s)
-    })
-  }, [rows, selectedFilter, safeColumns])
-
-  async function saveCell(rowIndex: number, colKey: string, value: string) {
+  async function addRow() {
     if (readOnly) return
-    const row = displayedRows[rowIndex]
-    if (!row) return
-    const nextData = { ...(row.data || {}), [colKey]: value }
-    setRows((prev) => {
-      const target = prev.find((r) => r.id === row.id)
-      if (!target) return prev
-      return prev.map((r) => (r.id === row.id ? { ...r, data: nextData } : r))
+    const empty: Record<string, any> = {}
+    cols.forEach(c => { empty[c.key] = '' })
+    const res = await fetch('/api/rows', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId, data: empty }),
     })
+    if (res.ok) {
+      const { row } = await res.json()
+      setRows(rs => [...rs, row])
+    }
+  }
+
+  async function clearRow(row: Row) {
+    if (readOnly || row._blank) return
+    const empty: Record<string, any> = {}
+    cols.forEach(c => { empty[c.key] = '' })
+    setRows(rs => rs.map(r => r.id === row.id ? { ...r, data: empty } : r))
     await fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: nextData }),
+      body: JSON.stringify({ data: empty, version: row.version }),
     })
   }
 
-  async function pasteMatrix(matrix: string[][], startRow: number, startCol: number) {
-    if (readOnly || !matrix.length) return
+  async function applyColor(type: 'font' | 'bg', color: string) {
+    if (selectedRow == null || readOnly) return
+    const row = rows.find(r => r.id === selectedRow)
+    if (!row || row._blank) return
+    const styles = { ...(row.data.__styles || {}) }
+    cols.forEach(c => {
+      styles[c.key] = { ...(styles[c.key] || {}), [type]: color }
+    })
+    await saveCell(row, '__styles', styles)
+  }
 
-    // 整表粘贴：清空 + 批量写入
-    if (startRow === 0 && startCol === 0 && matrix.length >= displayedRows.length && matrix[0].length >= safeColumns.length) {
+  async function openHistory(rowId?: number) {
+    const rid = rowId ?? selectedRow
+    if (!rid) return alert('请先选中一行')
+    const res = await fetch(`/api/history?table=ExcelRow&recordId=${rid}`)
+    if (res.ok) {
+      setHistory((await res.json()).list || [])
+      setHistoryOpen(true)
+    }
+  }
+
+  async function restoreHistory(rowId: number, historyId: number) {
+    await fetch('/api/history/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tableName: 'ExcelRow', recordId: rowId, historyId }),
+    })
+    setHistoryOpen(false)
+    loadAll()
+  }
+
+  function startResize(key: string, e: React.MouseEvent) {
+    e.preventDefault()
+    const startX = e.clientX
+    const col = cols.find(c => c.key === key)
+    const startW = col?.width || 100
+    function onMove(ev: MouseEvent) {
+      const w = Math.max(40, startW + ev.clientX - startX)
+      setCols(cs => cs.map(c => c.key === key ? { ...c, width: w } : c))
+    }
+    function onUp() {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  const filterValues = (openCol ? columnValues[openCol] || [] : []).filter(v =>
+    !searchFilter || v.includes(searchFilter)
+  )
+
+  const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
+
+  const dateGroups = useMemo(() => {
+    if (!openCol) return {}
+    const map: Record<number, Record<number, Record<number, number>>> = {}
+    rows.forEach(r => {
+      const p = parseDate(String(r.data[openCol] ?? ''))
+      if (!p) return
+      map[p.y] = map[p.y] || {}
+      map[p.y][p.mo] = map[p.y][p.mo] || {}
+      const dKey = p.d ?? 0
+      map[p.y][p.mo][dKey] = (map[p.y][p.mo][dKey] || 0) + 1
+    })
+    return map
+  }, [rows, openCol])
+
+  const dateYears = useMemo(() => Object.keys(dateGroups).map(Number).sort((a, b) => a - b), [dateGroups])
+
+  function setDateFilterSet(key: string, vals: string[], checked: boolean) {
+    setFilters(f => {
+      const set = new Set(f[key] || [])
+      vals.forEach(v => checked ? set.add(v) : set.delete(v))
+      return { ...f, [key]: set }
+    })
+  }
+
+  function toggleExpand(key: string) {
+    setExpanded(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  // ===== 粘贴支持 =====
+  async function handlePaste(e: React.ClipboardEvent) {
+    if (readOnly) return
+    const text = e.clipboardData.getData('text/plain')
+    if (!text) return
+    const matrix = parseClipboardText(text)
+    if (!matrix.length) return
+    e.preventDefault()
+
+    // 确定起始位置：当前选中的行/列
+    const startRowIdx = selectedRow != null
+      ? displayed.findIndex(r => r.id === selectedRow)
+      : 0
+    const startColIdx = selectedCol != null
+      ? cols.findIndex(c => c.key === selectedCol)
+      : 0
+    if (startRowIdx < 0 || startColIdx < 0) return
+
+    // 整表粘贴：从第一行第一列开始且数据量大于现有行数时，先清空再写入
+    const isFullPaste = startRowIdx === 0 && startColIdx === 0 && matrix.length > displayed.length
+    if (isFullPaste) {
       await fetch('/api/rows/clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mode === 'page' ? { pageId } : { sheetId }),
+        body: JSON.stringify({ sheetId }),
       })
     }
 
-    const payloadRows: any[] = []
+    const payload: any[] = []
     for (let i = 0; i < matrix.length; i++) {
-      const targetRow = displayedRows[startRow + i]
+      const targetRow = isFullPaste ? null : displayed[startRowIdx + i]
       const data: Record<string, any> = { ...(targetRow?.data || {}) }
       for (let j = 0; j < matrix[i].length; j++) {
-        const col = safeColumns[startCol + j]
+        const col = cols[startColIdx + j]
         if (!col) continue
         data[col.key] = matrix[i][j]
       }
-      payloadRows.push({ id: targetRow?.id, data })
+      payload.push({ id: targetRow?.id, data })
     }
 
-    if (mode === 'page' && pageId) {
-      await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pageId, rows: payloadRows }),
-      })
-    } else {
-      await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: payloadRows }),
-      })
-    }
-    await loadRows()
+    await fetch('/api/rows/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId, rows: payload }),
+    })
+    await loadAll()
   }
 
-  function renderNode(node: TreeNode): JSX.Element {
-    const isOpen = expanded.has(node.key)
-    const hasChildren = node.children.length > 0
-    return (
-      <div key={node.key} style={{ paddingLeft: node.level === 'year' ? 0 : node.level === 'month' ? 16 : 32 }}>
-        <div className="flex items-center gap-1">
-          {hasChildren ? (
-            <button
-              type="button"
-              onClick={() =>
-                setExpanded((prev) => {
-                  const next = new Set(prev)
-                  if (next.has(node.key)) next.delete(node.key)
-                  else next.add(node.key)
-                  return next
-                })
-              }
-            >
-              {isOpen ? '▾' : '▸'}
-            </button>
-          ) : (
-            <span className="inline-block w-3" />
-          )}
-          <input
-            type="checkbox"
-            checked={selectedFilter.has(node.key)}
-            onChange={(e) => {
-              setSelectedFilter((prev) => {
-                const next = new Set(prev)
-                if (e.target.checked) next.add(node.key)
-                else next.delete(node.key)
-                return next
-              })
-            }}
-          />
-          <span>
-            {node.label} ({node.count})
-          </span>
-        </div>
-        {hasChildren && isOpen && node.children.map(renderNode)}
-      </div>
-    )
+  function handleCopy(e: React.ClipboardEvent) {
+    if (selectedRow == null || selectedCol == null) return
+    const row = rows.find(r => r.id === selectedRow)
+    if (!row) return
+    const val = row.data[selectedCol] ?? ''
+    e.clipboardData.setData('text/plain', String(val))
+    e.preventDefault()
   }
 
   return (
-    <div className="border rounded bg-white">
-      <div className="flex items-center justify-between px-3 py-2 border-b">
-        <button type="button" className="text-sm border rounded px-2 py-1" onClick={() => setFilterOpen((v) => !v)}>
-          筛选
-        </button>
-        <span className="text-xs text-gray-500">共 {displayedRows.length} 行</span>
+    <div className="space-y-2" onPaste={handlePaste} onCopy={handleCopy} tabIndex={-1}>
+      <div className="flex items-center gap-2 flex-wrap text-sm">
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="查找…" className="border rounded px-2 py-1" />
+        <label className="flex items-center gap-1">
+          <input type="checkbox" checked={showYear} onChange={e => setShowYear(e.target.checked)} />
+          显示年份
+        </label>
+        <button onClick={() => setFilters({})} className="border rounded px-2 py-1">清除筛选</button>
+        {!readOnly && <button onClick={addRow} className="border rounded px-2 py-1">+ 新增行</button>}
+        {!readOnly && <button onClick={addColumn} className="border rounded px-2 py-1">+ 插入列</button>}
+        {!readOnly && selectedCol && <button onClick={deleteColumn} className="border rounded px-2 py-1">删除选中列</button>}
+        <button disabled={selectedRow == null} onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border rounded px-2 py-1 disabled:opacity-40">清除本行</button>
+        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">历史</button>
+        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">撤销</button>
+        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">恢复</button>
+        <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
+        <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
+        {allSelected && <button onClick={clearAllRows} className="border rounded px-2 py-1">清除全表内容</button>}
+        <span className="text-gray-500">共 {displayed.length} 行</span>
+        {loading && <span className="text-blue-600">加载中…</span>}
       </div>
 
-      {filterOpen && (
-        <div className="p-3 border-b">
-          <div className="flex gap-2 mb-2">
-            <button type="button" className="text-xs border rounded px-2 py-0.5" onClick={() => setSelectedFilter(new Set(filterValues.map((v) => v.value)))}>全选</button>
-            <button type="button" className="text-xs border rounded px-2 py-0.5" onClick={() => setSelectedFilter(new Set())}>清除</button>
-          </div>
-          <div className="max-h-64 overflow-auto text-sm">{dateTree.map(renderNode)}</div>
+      {summary && (
+        <div className="bg-blue-50 border border-blue-200 text-sm px-3 py-1.5 rounded">
+          <strong>{summary.label}</strong>：求和 {summary.sum != null ? summary.sum.toFixed(2) : '-'}，平均值 {summary.avg != null ? summary.avg.toFixed(2) : '-'}，计数 {summary.count}
+          <button onClick={() => setSummary(null)} className="ml-3 text-xs text-blue-600">关闭</button>
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="border rounded p-3 bg-white">
+          <div className="font-bold mb-2">历史记录</div>
+          <ul className="space-y-1 text-sm max-h-64 overflow-auto">
+            {history.map(h => (
+              <li key={h.id} className="flex justify-between">
+                <span>{new Date(h.changedAt).toLocaleString()} · {h.reason}</span>
+                <button onClick={() => restoreHistory(h.recordId, h.id)} className="text-blue-600">恢复</button>
+              </li>
+            ))}
+          </ul>
+          <button onClick={() => setHistoryOpen(false)} className="mt-2 text-gray-500">关闭</button>
         </div>
       )}
 
       <div
-        ref={containerRef}
-        tabIndex={0}
-        className="overflow-auto"
-        onPaste={async (e) => {
-          const data = readClipboard(e.clipboardData)
-          if (!data.length) return
-          e.preventDefault()
-          const startRow = selection?.row ?? 0
-          const startCol = selection?.col ?? 0
-          await pasteMatrix(data, startRow, startCol)
-        }}
-        onCopy={(e) => {
-          if (!selection) return
-          const r = displayedRows[selection.row]
-          if (!r) return
-          const col = safeColumns[selection.col]
-          if (!col) return
-          e.clipboardData.setData('text/plain', String(r.data?.[col.key] ?? r[col.key] ?? ''))
-          e.preventDefault()
-        }}
+        ref={boxRef}
+        className="overflow-auto border bg-white"
+        style={{ height: '70vh' }}
+        onScroll={e => setScrollTop((e.target as HTMLDivElement).scrollTop)}
       >
-        <table className="min-w-full text-sm border-collapse">
-          <thead>
-            <tr>
-              {safeColumns.map((c, idx) => (
+        <div style={{ height: totalH + 40, position: 'relative' }}>
+          <table className="min-w-full text-sm" style={{ tableLayout: 'fixed', width: cols.reduce((s, c) => s + (c.width || 100), 48) }}>
+            <colgroup>
+              <col style={{ width: 48 }} />
+              {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
+            </colgroup>
+            <thead style={{ position: 'sticky', top: 0, zIndex: 20, backgroundColor: '#f9fafb' }}>
+              <tr>
                 <th
-                  key={c.key ?? idx}
-                  className="border px-2 py-1 bg-gray-50 text-left"
-                  style={{ width: c.width }}
+                  className={`p-2 border text-left cursor-pointer ${allSelected ? 'bg-blue-200' : ''}`}
+                  onClick={() => setAllSelected(v => !v)}
+                >#</th>
+                {cols.map(c => (
+                  <th
+                    key={c.key}
+                    className={`p-2 border text-left relative align-top ${selectedCol === c.key ? 'bg-blue-100' : ''}`}
+                    onClick={() => { setSelectedCol(c.key); calcSummary(c) }}
+                  >
+                    <div className="flex items-start justify-between gap-1">
+                      {editingCol === c.key ? (
+                        <textarea
+                          autoFocus
+                          rows={2}
+                          value={c.label}
+                          onChange={e => {
+                            const next = cols.map(x => x.key === c.key ? { ...x, label: e.target.value } : x)
+                            setCols(next)
+                          }}
+                          onBlur={() => {
+                            setEditingCol(null)
+                            fetch(`/api/sheets/${sheetId}`, {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ columns: cols }),
+                            })
+                          }}
+                          className="bg-white border rounded px-1 text-sm w-24 resize-none"
+                        />
+                      ) : (
+                        <span
+                          onDoubleClick={e => { e.stopPropagation(); setEditingCol(c.key) }}
+                          className="whitespace-normal break-words leading-tight"
+                        >{c.label}</span>
+                      )}
+                      <button
+                        onClick={e => { e.stopPropagation(); setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter('') }}
+                        className="text-xs text-gray-500 border rounded px-1 shrink-0"
+                      >▼</button>
+                    </div>
+                    <div onMouseDown={e => startResize(c.key, e)} className="absolute right-0 top-0 h-full w-1 cursor-col-resize" />
+                    {openCol === c.key && (
+                      <div className="sheet-filter-panel absolute left-0 top-full z-30 bg-white border rounded shadow p-2 w-72 max-h-96 overflow-auto">
+                        <div className="flex gap-2 text-xs border-b pb-1 mb-2">
+                          <button onClick={() => setTab('values')} className={tab === 'values' ? 'text-blue-600' : ''}>按内容</button>
+                          <button onClick={() => setTab('color')} className={tab === 'color' ? 'text-blue-600' : ''}>按颜色</button>
+                          <button onClick={() => setTab('cond')} className={tab === 'cond' ? 'text-blue-600' : ''}>按条件</button>
+                        </div>
+                        {tab === 'values' && (
+                          <div>
+                            <input value={searchFilter} onChange={e => setSearchFilter(e.target.value)} placeholder="搜索所有" className="border rounded text-xs w-full mb-2 px-1 py-0.5" />
+                            <div className="flex gap-2 text-xs mb-1">
+                              <button onClick={() => setFilters(f => ({ ...f, [c.key]: new Set(filterValues) }))}>全选</button>
+                              <button onClick={() => setFilters(f => ({ ...f, [c.key]: new Set() }))}>反选</button>
+                              <button onClick={() => setFilters(f => { const n = { ...f }; delete n[c.key]; return n })}>清除</button>
+                            </div>
+                            {isDateCol(c) ? (
+                              <div className="max-h-48 overflow-auto">
+                                {dateYears.map(y => {
+                                  const months = dateGroups[y]
+                                  const yearVals = Object.entries(months).flatMap(([mo, days]) =>
+                                    Object.keys(days).map(d => `${y}/${String(Number(mo)).padStart(2, '0')}/${String(Number(d)).padStart(2, '0')}`)
+                                  )
+                                  const yKey = `y-${y}`
+                                  return (
+                                    <div key={y}>
+                                      <div className="flex items-center gap-1 text-xs">
+                                        <button type="button" onClick={() => toggleExpand(yKey)} className="w-4">
+                                          {expanded.has(yKey) ? '▾' : '▸'}
+                                        </button>
+                                        <input type="checkbox" onChange={e => setDateFilterSet(c.key, yearVals, e.target.checked)} />
+                                        <span>{y}年 ({yearVals.length})</span>
+                                      </div>
+                                      {expanded.has(yKey) && Object.keys(months).map(Number).sort((a, b) => a - b).map(mo => {
+                                        const days = months[mo]
+                                        const monthVals = Object.keys(days).map(d => `${y}/${String(mo).padStart(2, '0')}/${String(Number(d)).padStart(2, '0')}`)
+                                        const mKey = `m-${y}-${mo}`
+                                        return (
+                                          <div key={mo} className="ml-4">
+                                            <div className="flex items-center gap-1 text-xs">
+                                              <button type="button" onClick={() => toggleExpand(mKey)} className="w-4">
+                                                {expanded.has(mKey) ? '▾' : '▸'}
+                                              </button>
+                                              <input type="checkbox" onChange={e => setDateFilterSet(c.key, monthVals, e.target.checked)} />
+                                              <span>{mo}月 ({monthVals.length})</span>
+                                            </div>
+                                            {expanded.has(mKey) && Object.keys(days).map(Number).sort((a, b) => a - b).map(d => {
+                                              const val = `${y}/${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`
+                                              return (
+                                                <label key={d} className="flex items-center gap-1 text-xs ml-4">
+                                                  <input type="checkbox" checked={(filters[c.key] || new Set()).has(val)} onChange={e => setDateFilterSet(c.key, [val], e.target.checked)} />
+                                                  {d}日 ({days[d]})
+                                                </label>
+                                              )
+                                            })}
+                                          </div>
+                                        )
+                                      })}
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            ) : (
+                              <div className="max-h-48 overflow-auto">
+                                {filterValues.slice(0, 200).map(v => (
+                                  <label key={v} className="flex items-center gap-1 text-xs py-0.5">
+                                    <input type="checkbox" checked={(filters[c.key] || new Set()).has(v)} onChange={e => setFilters(f => {
+                                      const set = new Set(f[c.key] || [])
+                                      if (e.target.checked) set.add(v); else set.delete(v)
+                                      return { ...f, [c.key]: set }
+                                    })} />
+                                    <span>{v || '(空)'}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            )}
+                            <div className="flex justify-end gap-2 mt-2">
+                              <button className="border rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>取消</button>
+                              <button className="bg-blue-600 text-white rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>确定</button>
+                            </div>
+                          </div>
+                        )}
+                        {tab === 'color' && (
+                          <div className="text-xs text-gray-500">
+                            <div>按单元格背景颜色筛选</div>
+                            <div className="flex gap-2 mt-1">
+                              <button onClick={() => setColorFilter(cf => cf === 'none' ? null : 'none')} className={`border rounded px-1 ${colorFilter === 'none' ? 'ring-2 ring-blue-500' : ''}`}>无</button>
+                              <button onClick={() => setColorFilter(cf => cf === 'green' ? null : 'green')} className={`bg-green-200 rounded px-1 ${colorFilter === 'green' ? 'ring-2 ring-blue-500' : ''}`}>绿</button>
+                              <button onClick={() => setColorFilter(cf => cf === 'red' ? null : 'red')} className={`bg-red-200 rounded px-1 ${colorFilter === 'red' ? 'ring-2 ring-blue-500' : ''}`}>红</button>
+                            </div>
+                          </div>
+                        )}
+                        {tab === 'cond' && (
+                          <div className="space-y-1">
+                            <input className="border rounded text-xs w-full" placeholder="条件值（包含）" onChange={e => setFilters(f => ({ ...f, [c.key]: new Set(filterValues.filter(v => v.includes(e.target.value))) }))} />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
+              {visible.map((r, i) => (
+                <tr
+                  key={r.id}
+                  style={{ ...rowStyle(r), height: ROW_H }}
+                  onClick={() => { setSelectedRow(r.id); flash(r.id) }}
                 >
-                  {c.title || c.name || c.label || c.key}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan={safeColumns.length} className="p-4 text-center text-gray-500">加载中…</td></tr>
-            ) : displayedRows.length === 0 ? (
-              <tr><td colSpan={safeColumns.length} className="p-4 text-center text-gray-500">暂无数据，可直接粘贴</td></tr>
-            ) : (
-              displayedRows.map((r, rowIndex) => (
-                <tr key={r.id}>
-                  {safeColumns.map((c, colIndex) => (
-                    <td
-                      key={c.key}
-                      className={`border px-2 py-1 ${selection?.row === rowIndex && selection?.col === colIndex ? 'outline outline-2 outline-blue-500' : ''}`}
-                      onClick={() => setSelection({ row: rowIndex, col: colIndex })}
-                    >
-                      <input
-                        className="w-full bg-transparent outline-none"
-                        value={String(r.data?.[c.key] ?? r[c.key] ?? '')}
-                        readOnly={readOnly}
-                        onChange={(e) => saveCell(rowIndex, c.key, e.target.value)}
-                      />
+                  <td className={`p-1 border text-xs text-gray-500 cursor-pointer ${selectedRow === r.id ? 'bg-blue-100' : ''}`}>
+                    {r._blank ? '' : start + i + 1}
+                  </td>
+                  {cols.map(c => (
+                    <td key={c.key} className={`p-1 border ${c.key === selectedCol ? 'bg-blue-50' : ''}`}>
+                      {c.key === 'col_status' ? (
+                        <select
+                          disabled={readOnly}
+                          value={String(r.data[c.key] ?? '')}
+                          onChange={e => saveCell(r, c.key, e.target.value)}
+                          className="w-full bg-transparent outline-none"
+                        >
+                          <option value="">—</option>
+                          <option value="✅">✅</option>
+                          <option value="❌">❌</option>
+                          <option value="🟢">🟢</option>
+                        </select>
+                      ) : (
+                        <input
+                          disabled={readOnly}
+                          value={displayValue(c.key, r.data[c.key])}
+                          onChange={e => saveCell(r, c.key, e.target.value)}
+                          onFocus={() => { setSelectedRow(r.id); setSelectedCol(c.key) }}
+                          className="w-full bg-transparent outline-none"
+                        />
+                      )}
                     </td>
                   ))}
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
+    </div>
+  )
+}
+
+function ColorPicker({ label, onPick }: { label: string; onPick: (c: string) => void }) {
+  return (
+    <div className="flex items-center gap-1 border rounded px-1 py-0.5">
+      <span className="text-xs text-gray-500">{label}</span>
+      {COLOR_PALETTE.map(c => (
+        <button key={c} onClick={() => onPick(c)} className="w-4 h-4 rounded border" style={{ backgroundColor: c }} title={c} />
+      ))}
     </div>
   )
 }
