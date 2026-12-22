@@ -21,11 +21,17 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: '无权限' }, { status: 403 })
   }
 
+  const maxAgg = await prisma.excelRow.aggregate({
+    where: { sheetId: sheetId! },
+    _max: { rowIndex: true },
+  })
+  let nextIndex = (maxAgg._max.rowIndex ?? 0) + 1
+
   await prisma.$transaction(
     rows.map((r) =>
       r.id
         ? prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })
-        : prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data } })
+        : prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })
     )
   )
 

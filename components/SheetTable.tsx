@@ -12,6 +12,17 @@ const COLOR_PALETTE = [
   '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
 ]
 
+// 按 sheetId 缓存行数据，切换 sheet/页面时秒开
+const rowsCache = new Map<number, Row[]>()
+
+function normalizeCols(input: any[]): Col[] {
+  return (input || []).map((c: any) => ({
+    key: c.key,
+    label: c.label ?? c.title ?? c.key,
+    width: c.width,
+  }))
+}
+
 function parseDate(v: string) {
   const m = String(v ?? '').match(/^(\d{4})[\/\-年](\d{1,2})(?:[\/\-月](\d{1,2}))?/)
   if (!m) return null
@@ -20,7 +31,9 @@ function parseDate(v: string) {
 
 function parseClipboardText(text: string): string[][] {
   const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
-  while (rows.length && rows[rows.length - 1] === '') rows.pop()
+  // 去掉首尾空行，避免粘贴后前面出现大量空白行
+  while (rows.length && rows[0].trim() === '') rows.shift()
+  while (rows.length && rows[rows.length - 1].trim() === '') rows.pop()
   return rows.map(r => r.split('\t'))
 }
 
@@ -41,8 +54,8 @@ export function SheetTable({
   pageId?: number
 }) {
   const isPage = mode === 'page'
-  const [cols, setCols] = useState<Col[]>(columns)
-  const [rows, setRows] = useState<Row[]>([])
+  const [cols, setCols] = useState<Col[]>(() => normalizeCols(columns))
+  const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
   const [showYear, setShowYear] = useState(false)
@@ -70,17 +83,29 @@ export function SheetTable({
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
   const columnsApi = `/api/sheets/${sheetId}/columns`
 
+  // 同步列定义（切换页面/sheet 时）
+  useEffect(() => {
+    setCols(normalizeCols(columns))
+  }, [columns])
+
   async function loadAll() {
+    const cached = rowsCache.get(sheetId)
+    if (cached) setRows(cached)
     setLoading(true)
     const res = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=100000`)
     if (res.ok) {
       const data = await res.json()
-      setRows(data.rows || [])
+      const list = data.rows || []
+      setRows(list)
+      rowsCache.set(sheetId, list)
     }
     setLoading(false)
   }
 
-  useEffect(() => { loadAll() }, [sheetId])
+  useEffect(() => {
+    setRows(rowsCache.get(sheetId) || [])
+    loadAll()
+  }, [sheetId])
 
   useEffect(() => {
     const el = boxRef.current
@@ -100,11 +125,16 @@ export function SheetTable({
     }
   }, [])
 
+  function updateRows(next: Row[]) {
+    setRows(next)
+    rowsCache.set(sheetId, next)
+  }
+
   function saveCell(row: Row, key: string, value: any, recordUndo = true) {
     if (readOnly) return
     const prevData = { ...row.data }
     const next = { ...row, data: { ...row.data, [key]: value } }
-    setRows(rs => rs.map(r => r.id === row.id ? next : r))
+    updateRows(rows.map(r => r.id === row.id ? next : r))
     if (recordUndo) {
       undoStackRef.current.push({ rowId: row.id, prevData, nextData: { ...next.data } })
       if (undoStackRef.current.length > 100) undoStackRef.current.shift()
@@ -115,7 +145,7 @@ export function SheetTable({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: next.data, version: row.version }),
     }).then(r => r.json()).then(d => {
-      if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
   }
 
@@ -126,13 +156,13 @@ export function SheetTable({
     if (!row) return alert('该行已不存在')
     redoStackRef.current.push(item)
     const next = { ...row, data: item.prevData }
-    setRows(rs => rs.map(r => r.id === row.id ? next : r))
+    updateRows(rows.map(r => r.id === row.id ? next : r))
     fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: item.prevData, version: row.version }),
     }).then(r => r.json()).then(d => {
-      if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
   }
 
@@ -143,13 +173,13 @@ export function SheetTable({
     if (!row) return alert('该行已不存在')
     undoStackRef.current.push(item)
     const next = { ...row, data: item.nextData }
-    setRows(rs => rs.map(r => r.id === row.id ? next : r))
+    updateRows(rows.map(r => r.id === row.id ? next : r))
     fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: item.nextData, version: row.version }),
     }).then(r => r.json()).then(d => {
-      if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
   }
 
@@ -239,6 +269,7 @@ export function SheetTable({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sheetId }),
     })
+    rowsCache.delete(sheetId)
     await loadAll()
   }
 
@@ -255,12 +286,13 @@ export function SheetTable({
     })
     if (res.ok) {
       const d = await res.json()
-      setCols(d.columns)
+      const nextCols = normalizeCols(d.columns)
+      setCols(nextCols)
       if (isPage && pageId) {
         await fetch(`/api/pages/${pageId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ columns: d.columns }),
+          body: JSON.stringify({ columns: nextCols }),
         })
       }
     }
@@ -272,13 +304,14 @@ export function SheetTable({
     const res = await fetch(`${columnsApi}?key=${encodeURIComponent(selectedCol)}`, { method: 'DELETE' })
     if (res.ok) {
       const d = await res.json()
-      setCols(d.columns)
+      const nextCols = normalizeCols(d.columns)
+      setCols(nextCols)
       setSelectedCol(null)
       if (isPage && pageId) {
         await fetch(`/api/pages/${pageId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ columns: d.columns }),
+          body: JSON.stringify({ columns: nextCols }),
         })
       }
     } else {
@@ -288,16 +321,25 @@ export function SheetTable({
 
   async function addRow() {
     if (readOnly) return
-    const empty: Record<string, any> = {}
-    cols.forEach(c => { empty[c.key] = '' })
-    const res = await fetch('/api/rows', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId, data: empty }),
-    })
-    if (res.ok) {
-      const { row } = await res.json()
-      setRows(rs => [...rs, row])
+    const nStr = prompt('新增行数', '1')
+    if (!nStr) return
+    const n = Math.max(1, Math.min(1000, Number(nStr) || 1))
+    const created: Row[] = []
+    for (let i = 0; i < n; i++) {
+      const empty: Record<string, any> = {}
+      cols.forEach(c => { empty[c.key] = '' })
+      const res = await fetch('/api/rows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId, data: empty }),
+      })
+      if (res.ok) {
+        const { row } = await res.json()
+        created.push(row)
+      }
+    }
+    if (created.length) {
+      updateRows([...rows, ...created])
     }
   }
 
@@ -307,7 +349,7 @@ export function SheetTable({
     const empty: Record<string, any> = {}
     cols.forEach(c => { empty[c.key] = '' })
     undoStackRef.current.push({ rowId: row.id, prevData, nextData: empty })
-    setRows(rs => rs.map(r => r.id === row.id ? { ...r, data: empty } : r))
+    updateRows(rows.map(r => r.id === row.id ? { ...r, data: empty } : r))
     await fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -343,6 +385,7 @@ export function SheetTable({
       body: JSON.stringify({ tableName: 'ExcelRow', recordId: rowId, historyId }),
     })
     setHistoryOpen(false)
+    rowsCache.delete(sheetId)
     loadAll()
   }
 
@@ -402,6 +445,14 @@ export function SheetTable({
     })
   }
 
+  function clearAllFilters() {
+    setFilters({})
+    setColorFilter(null)
+    setQuery('')
+    setSearchFilter('')
+    setOpenCol(null)
+  }
+
   async function handlePaste(e: React.ClipboardEvent) {
     if (readOnly) return
     const text = e.clipboardData.getData('text/plain')
@@ -451,15 +502,21 @@ export function SheetTable({
         break
       }
     }
+    rowsCache.delete(sheetId)
     await loadAll()
   }
 
   function handleCopy(e: React.ClipboardEvent) {
-    if (selectedRow == null || selectedCol == null) return
+    if (selectedRow == null) return
     const row = rows.find(r => r.id === selectedRow)
     if (!row) return
-    const val = row.data[selectedCol] ?? ''
-    e.clipboardData.setData('text/plain', String(val))
+    if (selectedCol) {
+      const val = row.data[selectedCol] ?? ''
+      e.clipboardData.setData('text/plain', String(val))
+    } else {
+      const line = cols.map(c => String(row.data[c.key] ?? '')).join('\t')
+      e.clipboardData.setData('text/plain', line)
+    }
     e.preventDefault()
   }
 
@@ -490,10 +547,13 @@ export function SheetTable({
     }
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !isInput) {
-      if (selectedRow != null && selectedCol != null) {
+      if (selectedRow != null) {
         const row = rows.find(r => r.id === selectedRow)
         if (row) {
-          navigator.clipboard.writeText(String(row.data[selectedCol] ?? ''))
+          const val = selectedCol
+            ? String(row.data[selectedCol] ?? '')
+            : cols.map(c => String(row.data[c.key] ?? '')).join('\t')
+          navigator.clipboard.writeText(val)
           e.preventDefault()
         }
       }
@@ -519,7 +579,7 @@ export function SheetTable({
           <input type="checkbox" checked={showYear} onChange={e => setShowYear(e.target.checked)} />
           显示年份
         </label>
-        <button onClick={() => setFilters({})} className="border rounded px-2 py-1">清除筛选</button>
+        <button onClick={clearAllFilters} className="border rounded px-2 py-1">清除筛选</button>
         {!readOnly && <button onClick={addRow} className="border rounded px-2 py-1">+ 新增行</button>}
         {!readOnly && <button onClick={addColumn} className="border rounded px-2 py-1">+ 插入列</button>}
         {!readOnly && selectedCol && <button onClick={deleteColumn} className="border rounded px-2 py-1">删除选中列</button>}
@@ -728,6 +788,7 @@ export function SheetTable({
                     onClick={(e) => {
                       e.stopPropagation()
                       setSelectedRow(r.id)
+                      if (!selectedCol && cols.length > 0) setSelectedCol(cols[0].key)
                       rootRef.current?.focus()
                     }}
                     className={`p-1 border text-xs text-gray-500 cursor-pointer ${selectedRow === r.id ? 'bg-blue-100' : ''}`}
