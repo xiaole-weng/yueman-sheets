@@ -8,6 +8,7 @@ type FilterState = {
   query: string
   filters: Record<string, Set<string>>
   colorFilter: 'none' | 'green' | 'red' | null
+  scrollTop: number
 }
 
 const ROW_H = 34
@@ -49,6 +50,47 @@ function chunk<T>(arr: T[], size: number): T[][] {
   return out
 }
 
+function saveFilterCache(sheetId: number, state: FilterState) {
+  filterCache.set(sheetId, state)
+  try {
+    const obj: any = {}
+    filterCache.forEach((v, k) => {
+      obj[k] = {
+        query: v.query,
+        filters: Object.fromEntries(Object.entries(v.filters).map(([ck, set]) => [ck, Array.from(set)])),
+        colorFilter: v.colorFilter,
+        scrollTop: v.scrollTop,
+      }
+    })
+    sessionStorage.setItem('sheet_filter_cache', JSON.stringify(obj))
+  } catch {}
+}
+
+function loadFilterCacheFromSession(sheetId: number): FilterState | undefined {
+  if (filterCache.has(sheetId)) return filterCache.get(sheetId)
+  try {
+    const raw = sessionStorage.getItem('sheet_filter_cache')
+    if (!raw) return undefined
+    const obj = JSON.parse(raw)
+    const item = obj?.[String(sheetId)]
+    if (!item) return undefined
+    const filters: Record<string, Set<string>> = {}
+    Object.entries(item.filters || {}).forEach(([k, arr]: any) => {
+      filters[k] = new Set(arr || [])
+    })
+    const state: FilterState = {
+      query: item.query || '',
+      filters,
+      colorFilter: item.colorFilter ?? null,
+      scrollTop: Number(item.scrollTop) || 0,
+    }
+    filterCache.set(sheetId, state)
+    return state
+  } catch {
+    return undefined
+  }
+}
+
 export function SheetTable({
   sheetId, columns, conditions, readOnly, mode = 'sheet', pageId,
 }: {
@@ -60,17 +102,18 @@ export function SheetTable({
   pageId?: number
 }) {
   const isPage = mode === 'page'
+  const initialFilter = loadFilterCacheFromSession(sheetId)
   const [cols, setCols] = useState<Col[]>(() => normalizeCols(columns))
   const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
   const [loading, setLoading] = useState(false)
-  const [query, setQuery] = useState(() => filterCache.get(sheetId)?.query || '')
+  const [query, setQuery] = useState(initialFilter?.query || '')
   const [showYear, setShowYear] = useState(false)
-  const [filters, setFilters] = useState<Record<string, Set<string>>>(() => filterCache.get(sheetId)?.filters || {})
-  const [colorFilter, setColorFilter] = useState<'none' | 'green' | 'red' | null>(() => filterCache.get(sheetId)?.colorFilter || null)
+  const [filters, setFilters] = useState<Record<string, Set<string>>>(initialFilter?.filters || {})
+  const [colorFilter, setColorFilter] = useState<'none' | 'green' | 'red' | null>(initialFilter?.colorFilter || null)
   const [openCol, setOpenCol] = useState<string | null>(null)
   const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [searchFilter, setSearchFilter] = useState('')
-  const [scrollTop, setScrollTop] = useState(0)
+  const [scrollTop, setScrollTop] = useState(initialFilter?.scrollTop || 0)
   const [viewH, setViewH] = useState(600)
   const [selectedRow, setSelectedRow] = useState<number | null>(null)
   const [selectedCol, setSelectedCol] = useState<string | null>(null)
@@ -85,8 +128,8 @@ export function SheetTable({
   const rootRef = useRef<HTMLDivElement>(null)
   const undoStackRef = useRef<UndoItem[]>(undoCache.get(sheetId) || [])
   const redoStackRef = useRef<UndoItem[]>(redoCache.get(sheetId) || [])
-  const sheetIdRef = useRef(sheetId)
-  sheetIdRef.current = sheetId
+  const copiedRowRef = useRef<Record<string, any> | null>(null)
+  const restoringScrollRef = useRef(false)
 
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
   const columnsApi = `/api/sheets/${sheetId}/columns`
@@ -96,16 +139,32 @@ export function SheetTable({
   }, [columns])
 
   useEffect(() => {
-    setQuery(filterCache.get(sheetId)?.query || '')
-    setFilters(filterCache.get(sheetId)?.filters || {})
-    setColorFilter(filterCache.get(sheetId)?.colorFilter || null)
+    const f = loadFilterCacheFromSession(sheetId)
+    setQuery(f?.query || '')
+    setFilters(f?.filters || {})
+    setColorFilter(f?.colorFilter || null)
+    setScrollTop(f?.scrollTop || 0)
     undoStackRef.current = undoCache.get(sheetId) || []
     redoStackRef.current = redoCache.get(sheetId) || []
+    setSelectedRow(null)
+    setSelectedCol(null)
+    setAllSelected(false)
   }, [sheetId])
 
   useEffect(() => {
-    filterCache.set(sheetId, { query, filters, colorFilter })
-  }, [sheetId, query, filters, colorFilter])
+    saveFilterCache(sheetId, { query, filters, colorFilter, scrollTop })
+  }, [sheetId, query, filters, colorFilter, scrollTop])
+
+  // 恢复滚动位置
+  useEffect(() => {
+    if (!boxRef.current) return
+    const target = loadFilterCacheFromSession(sheetId)?.scrollTop || 0
+    restoringScrollRef.current = true
+    boxRef.current.scrollTop = target
+    requestAnimationFrame(() => {
+      restoringScrollRef.current = false
+    })
+  }, [sheetId, rows.length])
 
   async function loadAll() {
     const cached = rowsCache.get(sheetId)
@@ -126,40 +185,6 @@ export function SheetTable({
     loadAll()
   }, [sheetId])
 
-  // 全局 copy / paste：解决焦点不在根 div 时 ctrl+c / ctrl+v 不触发
-  useEffect(() => {
-    function onGlobalCopy(e: ClipboardEvent) {
-      const sid = sheetIdRef.current
-      if (sid !== sheetId) return
-      const tag = (document.activeElement as HTMLElement)?.tagName
-      // 如果正在 input 里普通选中文本复制，交给浏览器
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return
-      if (selectedRow == null) return
-      const row = rows.find(r => r.id === selectedRow)
-      if (!row) return
-      const text = selectedCol
-        ? String(row.data[selectedCol] ?? '')
-        : cols.map(c => String(row.data[c.key] ?? '')).join('\t')
-      e.clipboardData?.setData('text/plain', text)
-      e.preventDefault()
-    }
-    function onGlobalPaste(e: ClipboardEvent) {
-      const sid = sheetIdRef.current
-      if (sid !== sheetId) return
-      const tag = (document.activeElement as HTMLElement)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      const target = e.target as HTMLElement
-      if (!rootRef.current?.contains(target) && target !== document.body) return
-      // 由根 div onPaste 处理
-    }
-    document.addEventListener('copy', onGlobalCopy)
-    document.addEventListener('paste', onGlobalPaste)
-    return () => {
-      document.removeEventListener('copy', onGlobalCopy)
-      document.removeEventListener('paste', onGlobalPaste)
-    }
-  }, [selectedRow, selectedCol, rows, cols, sheetId])
-
   useEffect(() => {
     const el = boxRef.current
     if (!el) return
@@ -170,13 +195,16 @@ export function SheetTable({
       const t = e.target as HTMLElement
       if (!t.closest('.sheet-filter-panel')) setOpenCol(null)
       if (!t.closest('th') && !t.closest('.toolbar')) setSelectedCol(null)
+      // 点击非 # 表头且非表格内部时取消全选
+      const isHashTh = t.closest('th')?.firstElementChild?.textContent?.trim() === '#'
+      if (!isHashTh && allSelected) setAllSelected(false)
     }
     document.addEventListener('mousedown', onClick)
     return () => {
       window.removeEventListener('resize', onResize)
       document.removeEventListener('mousedown', onClick)
     }
-  }, [])
+  }, [allSelected])
 
   function updateRows(next: Row[]) {
     setRows(next)
@@ -199,6 +227,7 @@ export function SheetTable({
     if (recordUndo) {
       pushUndo({ rowId: row.id, prevData, nextData: { ...next.data } })
     }
+    if (row._blank) return
     fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -218,6 +247,7 @@ export function SheetTable({
     redoCache.set(sheetId, redoStackRef.current)
     const next = { ...row, data: item.prevData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
+    if (row._blank) return
     fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -237,6 +267,7 @@ export function SheetTable({
     redoCache.set(sheetId, redoStackRef.current)
     const next = { ...row, data: item.nextData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
+    if (row._blank) return
     fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -264,7 +295,8 @@ export function SheetTable({
     if (first?.bg) base.backgroundColor = first.bg
     if (first?.font) base.color = first.font
     if (flashRow === row.id) base.backgroundColor = '#fde68a'
-    if (selectedRow === row.id || allSelected) base.backgroundColor = '#e0f2fe'
+    if (selectedRow === row.id) base.backgroundColor = '#e0f2fe'
+    if (allSelected) base.backgroundColor = '#e0f2fe'
     return base
   }
 
@@ -333,6 +365,7 @@ export function SheetTable({
       body: JSON.stringify({ sheetId }),
     })
     rowsCache.delete(sheetId)
+    setAllSelected(false)
     await loadAll()
   }
 
@@ -525,13 +558,105 @@ export function SheetTable({
     setOpenCol(null)
   }
 
+  function copySelectedRow() {
+    if (selectedRow == null) return
+    const row = rows.find(r => r.id === selectedRow)
+    if (!row) return
+    if (selectedCol) {
+      const val = String(row.data[selectedCol] ?? '')
+      copiedRowRef.current = { [selectedCol]: val }
+      navigator.clipboard?.writeText(val).catch(() => {})
+    } else {
+      copiedRowRef.current = { ...row.data }
+      const line = cols.map(c => String(row.data[c.key] ?? '')).join('\t')
+      navigator.clipboard?.writeText(line).catch(() => {})
+    }
+  }
+
+  async function pasteFromRefOrClipboard(targetRow: Row) {
+    if (readOnly) return
+    const data = { ...targetRow.data }
+    if (copiedRowRef.current) {
+      Object.assign(data, copiedRowRef.current)
+    } else {
+      try {
+        const text = await navigator.clipboard.readText()
+        if (text) {
+          const matrix = parseClipboardText(text)
+          if (matrix.length) {
+            matrix[0].forEach((v, j) => {
+              const col = cols[j]
+              if (col) data[col.key] = v
+            })
+          }
+        }
+      } catch {}
+    }
+    if (targetRow._blank) {
+      const res = await fetch('/api/rows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId, data }),
+      })
+      if (res.ok) {
+        const { row } = await res.json()
+        updateRows([...rows, row])
+        setSelectedRow(row.id)
+      }
+    } else {
+      saveCell(targetRow, '__paste__', undefined, false)
+      const next = { ...targetRow, data }
+      updateRows(rows.map(r => r.id === targetRow.id ? next : r))
+      fetch(`/api/rows/${targetRow.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data, version: targetRow.version }),
+      }).then(r => r.json()).then(d => {
+        if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
+      })
+    }
+  }
+
   async function handlePaste(e: React.ClipboardEvent) {
     if (readOnly) return
     const text = e.clipboardData.getData('text/plain')
-    if (!text) return
-    const matrix = parseClipboardText(text)
-    if (!matrix.length) return
+    const matrix = text ? parseClipboardText(text) : []
     e.preventDefault()
+
+    // 选中单行且没有列/只有整行时，粘贴到下一行
+    if (selectedRow != null && !selectedCol && matrix.length > 0) {
+      const idx = allRows.findIndex(r => r.id === selectedRow)
+      const target = allRows[idx + 1]
+      if (target) {
+        const data = { ...target.data }
+        matrix[0].forEach((v, j) => {
+          const col = cols[j]
+          if (col) data[col.key] = v
+        })
+        if (target._blank) {
+          const res = await fetch('/api/rows', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sheetId, data }),
+          })
+          if (res.ok) {
+            const { row } = await res.json()
+            updateRows([...rows, row])
+            setSelectedRow(row.id)
+          }
+        } else {
+          updateRows(rows.map(r => r.id === target.id ? { ...r, data } : r))
+          await fetch(`/api/rows/${target.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data, version: target.version }),
+          })
+        }
+        return
+      }
+    }
+
+    if (!matrix.length) return
 
     const startRowIdx = selectedRow != null
       ? displayed.findIndex(r => r.id === selectedRow)
@@ -588,36 +713,14 @@ export function SheetTable({
     if (!row) return
     if (selectedCol) {
       const val = row.data[selectedCol] ?? ''
+      copiedRowRef.current = { [selectedCol]: String(val) }
       e.clipboardData.setData('text/plain', String(val))
     } else {
+      copiedRowRef.current = { ...row.data }
       const line = cols.map(c => String(row.data[c.key] ?? '')).join('\t')
       e.clipboardData.setData('text/plain', line)
     }
     e.preventDefault()
-  }
-
-  function focusCell(rowId: number, colKey: string) {
-    requestAnimationFrame(() => {
-      const el = rootRef.current?.querySelector(
-        `input[data-row-id="${rowId}"][data-col-key="${colKey}"]`
-      ) as HTMLInputElement | null
-      if (el) {
-        el.focus()
-        el.select?.()
-      }
-    })
-  }
-
-  function moveSelectedRow(delta: number) {
-    if (!displayed.length) return
-    let idx = selectedRow != null ? displayed.findIndex(r => r.id === selectedRow) : -1
-    if (idx < 0) idx = 0
-    const nextIdx = Math.max(0, Math.min(displayed.length - 1, idx + delta))
-    const nextRow = displayed[nextIdx]
-    if (!nextRow) return
-    setSelectedRow(nextRow.id)
-    const key = selectedCol || cols[0]?.key
-    if (key) focusCell(nextRow.id, key)
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
@@ -625,14 +728,20 @@ export function SheetTable({
     const tag = (e.target as HTMLElement)?.tagName
     const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
 
-    if (e.shiftKey && e.key === 'ArrowDown') {
-      e.preventDefault()
-      moveSelectedRow(1)
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      if (selectedRow != null) {
+        copySelectedRow()
+        e.preventDefault()
+      }
       return
     }
-    if (e.shiftKey && e.key === 'ArrowUp') {
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
       e.preventDefault()
-      moveSelectedRow(-1)
+      const target = selectedRow != null
+        ? allRows[allRows.findIndex(r => r.id === selectedRow) + 1] || rows.find(r => r.id === selectedRow)
+        : allRows[0]
+      if (target) pasteFromRefOrClipboard(target)
       return
     }
 
@@ -655,23 +764,6 @@ export function SheetTable({
           clearRow(r)
         }
       }
-    }
-
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !isInput) {
-      if (selectedRow != null) {
-        const row = rows.find(r => r.id === selectedRow)
-        if (row) {
-          const val = selectedCol
-            ? String(row.data[selectedCol] ?? '')
-            : cols.map(c => String(row.data[c.key] ?? '')).join('\t')
-          navigator.clipboard.writeText(val)
-          e.preventDefault()
-        }
-      }
-    }
-
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && !isInput) {
-      rootRef.current?.focus()
     }
   }
 
@@ -731,7 +823,10 @@ export function SheetTable({
         ref={boxRef}
         className="overflow-auto border bg-white"
         style={{ height: '70vh' }}
-        onScroll={e => setScrollTop((e.target as HTMLDivElement).scrollTop)}
+        onScroll={e => {
+          if (restoringScrollRef.current) return
+          setScrollTop((e.target as HTMLDivElement).scrollTop)
+        }}
       >
         <div style={{ height: totalH + 40, position: 'relative' }}>
           <table className="min-w-full text-sm" style={{ tableLayout: 'fixed', width: cols.reduce((s, c) => s + (c.width || 100), 48) }}>
@@ -743,7 +838,7 @@ export function SheetTable({
               <tr>
                 <th
                   className={`p-2 border text-left cursor-pointer ${allSelected ? 'bg-blue-200' : ''}`}
-                  onClick={() => setAllSelected(v => !v)}
+                  onClick={(e) => { e.stopPropagation(); setAllSelected(v => !v) }}
                 >#</th>
                 {cols.map(c => (
                   <th
@@ -891,7 +986,7 @@ export function SheetTable({
                 <tr
                   key={r.id}
                   style={{ ...rowStyle(r), height: ROW_H }}
-                  onClick={() => { setSelectedRow(r.id); flash(r.id) }}
+                  onClick={() => { setSelectedRow(r.id); setAllSelected(false); flash(r.id) }}
                 >
                   <td
                     tabIndex={0}
@@ -899,7 +994,7 @@ export function SheetTable({
                     onClick={(e) => {
                       e.stopPropagation()
                       setSelectedRow(r.id)
-                      if (!selectedCol && cols.length > 0) setSelectedCol(cols[0].key)
+                      setAllSelected(false)
                       rootRef.current?.focus()
                     }}
                     className={`p-1 border text-xs text-gray-500 cursor-pointer ${selectedRow === r.id ? 'bg-blue-100' : ''}`}
@@ -927,19 +1022,40 @@ export function SheetTable({
                           data-col-key={c.key}
                           value={displayValue(c.key, r.data[c.key])}
                           onChange={e => saveCell(r, c.key, e.target.value)}
-                          onFocus={() => { setSelectedRow(r.id); setSelectedCol(c.key) }}
+                          onFocus={() => { setSelectedRow(r.id); setSelectedCol(c.key); setAllSelected(false) }}
                           onKeyDown={e => {
+                            const tag = (e.target as HTMLElement)?.tagName
+                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+                              const row = rows.find(x => x.id === selectedRow)
+                              if (row && selectedCol) {
+                                const val = String(row.data[selectedCol] ?? '')
+                                copiedRowRef.current = { [selectedCol]: val }
+                                e.clipboardData?.setData('text/plain', val)
+                                e.preventDefault()
+                              }
+                              return
+                            }
+                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+                              e.preventDefault()
+                              const target = selectedRow != null
+                                ? allRows[allRows.findIndex(r => r.id === selectedRow) + 1] || rows.find(r => r.id === selectedRow)
+                                : allRows[0]
+                              if (target) pasteFromRefOrClipboard(target)
+                              return
+                            }
                             if (e.key === 'Delete' && !e.ctrlKey && !e.metaKey) {
                               e.preventDefault()
                               saveCell(r, c.key, '')
                             }
                             if (e.shiftKey && e.key === 'ArrowDown') {
                               e.preventDefault()
-                              moveSelectedRow(1)
+                              const next = allRows[allRows.findIndex(x => x.id === r.id) + 1]
+                              if (next) { setSelectedRow(next.id); setSelectedCol(c.key) }
                             }
                             if (e.shiftKey && e.key === 'ArrowUp') {
                               e.preventDefault()
-                              moveSelectedRow(-1)
+                              const prev = allRows[allRows.findIndex(x => x.id === r.id) - 1]
+                              if (prev) { setSelectedRow(prev.id); setSelectedCol(c.key) }
                             }
                           }}
                           className="w-full bg-transparent outline-none"

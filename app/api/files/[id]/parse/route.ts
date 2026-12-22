@@ -59,6 +59,35 @@ function cellToValue(v: any, isDateCol = false): any {
   return String(v)
 }
 
+function argbToHex(argb?: string): string | undefined {
+  if (!argb) return undefined
+  const s = String(argb).trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toUpperCase()
+  if (/^[0-9a-fA-F]{8}$/.test(s)) return '#' + s.slice(2).toUpperCase()
+  if (/^[0-9a-fA-F]{6}$/.test(s)) return '#' + s.toUpperCase()
+  return undefined
+}
+
+function extractCellStyle(cell: any): { font?: string; bg?: string } | null {
+  const out: { font?: string; bg?: string } = {}
+  try {
+    const fontColor = cell?.font?.color
+    if (fontColor) {
+      const hex = argbToHex(fontColor.argb || fontColor.rgb)
+      if (hex) out.font = hex
+    }
+    const fill = cell?.fill
+    if (fill && fill.type === 'pattern' && fill.pattern === 'solid') {
+      const fg = fill.fgColor
+      if (fg) {
+        const hex = argbToHex(fg.argb || fg.rgb)
+        if (hex) out.bg = hex
+      }
+    }
+  } catch {}
+  return Object.keys(out).length ? out : null
+}
+
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
@@ -126,7 +155,7 @@ async function parseFile(id: number) {
       entries: 'emit',
       sharedStrings: 'cache',
       worksheets: 'emit',
-      styles: 'ignore',
+      styles: 'cache',
     })
 
     let sheetIdx = 0
@@ -165,10 +194,14 @@ async function parseFile(id: number) {
 
       for await (const row of worksheet as any) {
         const raw: Record<string, any> = {}
+        const rawStyles: Record<string, { font?: string; bg?: string }> = {}
         let maxCol = 0
         row.eachCell({ includeEmpty: true }, (cell: any, colNumber: number) => {
           maxCol = Math.max(maxCol, colNumber)
-          raw[`col_${colNumber - 1}`] = cell.value
+          const key = `col_${colNumber - 1}`
+          raw[key] = cell.value
+          const st = extractCellStyle(cell)
+          if (st) rawStyles[key] = st
         })
 
         if (rowIndex === 0) {
@@ -191,9 +224,13 @@ async function parseFile(id: number) {
             obj[k] = cellToValue(raw[k], !!dateKeys[k])
           })
 
+          if (Object.keys(rawStyles).length > 0) {
+            obj.__styles = rawStyles
+          }
+
           if (!statusDetected) {
             const counts: Record<string, number> = {}
-            Object.keys(obj).forEach(k => {
+            Object.keys(raw).forEach(k => {
               const v = String(obj[k] ?? '')
               if (v === '✅' || v === '❌' || v === '🟢') counts[k] = (counts[k] || 0) + 1
             })
@@ -212,7 +249,7 @@ async function parseFile(id: number) {
             obj['col_status'] = ''
           }
 
-          if (Object.values(obj).some(v => String(v ?? '').trim() !== '')) {
+          if (Object.values(obj).some(v => String(v ?? '').trim() !== '' && v !== obj.__styles)) {
             buffer.push(obj)
             if (buffer.length >= 500) await flush()
           }
