@@ -470,8 +470,13 @@ export function SheetTable({
     const rowStart = startRowIdx < 0 ? 0 : startRowIdx
     const colStart = startColIdx < 0 ? 0 : startColIdx
 
-    const isFullPaste = rowStart === 0 && colStart === 0
-    if (isFullPaste) {
+    // 仅当明确没有选中任何行/列、且粘贴内容很多时，才询问是否清空整表
+    const looksLikeFullTable = selectedRow == null && selectedCol == null && rowStart === 0 && colStart === 0
+    let clearFirst = false
+    if (looksLikeFullTable) {
+      clearFirst = confirm(`粘贴 ${matrix.length} 行将覆盖整表，是否清空现有数据后粘贴？\n点“取消”则只覆盖前面 ${matrix.length} 行，其余保留。`)
+    }
+    if (clearFirst) {
       await fetch('/api/rows/clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -481,7 +486,7 @@ export function SheetTable({
 
     const payload: any[] = []
     for (let i = 0; i < matrix.length; i++) {
-      const targetRow = isFullPaste ? null : displayed[rowStart + i]
+      const targetRow = clearFirst ? null : displayed[rowStart + i]
       const data: Record<string, any> = { ...(targetRow?.data || {}) }
       for (let j = 0; j < matrix[i].length; j++) {
         const col = cols[colStart + j]
