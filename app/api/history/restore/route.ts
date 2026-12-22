@@ -21,18 +21,25 @@ export async function POST(req: NextRequest) {
   const current = await model.findUnique({ where: { id: Number(recordId) } })
   if (!current) return Response.json({ error: '记录不存在' }, { status: 404 })
 
+  const snap: any = hist.snapshot
+  const restoreData: any = snap?.data != null ? { data: snap.data } : {}
+  if (Object.keys(restoreData).length === 0) {
+    return Response.json({ error: '该历史快照没有可恢复的数据' }, { status: 400 })
+  }
+  if (tableName === 'ExcelRow') {
+    restoreData.version = (current.version ?? 1) + 1
+  }
+
   await prisma.recordHistory.create({
     data: {
       tableName,
       recordId: Number(recordId),
-      snapshot: current as any,
+      snapshot: { data: (current as any).data } as any,
       changedBy: user.id,
       reason: 'restore',
     },
   })
 
-  const snap: any = hist.snapshot
-  delete snap.id
-  const row = await model.update({ where: { id: Number(recordId) }, data: snap })
+  const row = await model.update({ where: { id: Number(recordId) }, data: restoreData })
   return Response.json({ row })
 }

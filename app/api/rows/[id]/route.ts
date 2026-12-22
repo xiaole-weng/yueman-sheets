@@ -23,7 +23,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     data: {
       tableName: 'ExcelRow',
       recordId: id,
-      snapshot: old as any,
+      snapshot: { data: (old as any).data } as any,
       changedBy: user.id,
       reason: 'edit',
     },
@@ -52,7 +52,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     data: {
       tableName: 'ExcelRow',
       recordId: id,
-      snapshot: old as any,
+      snapshot: { data: (old as any).data } as any,
       changedBy: user.id,
       reason: 'delete',
     },

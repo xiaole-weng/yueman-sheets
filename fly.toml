@@ -19,3 +19,6 @@ primary_region = 'sin'
   memory = '8gb'
   cpu_kind = 'shared'
   cpus = 4
+
+[deploy]
+  release_command = "npx prisma@5.22.0 db push --skip-generate"

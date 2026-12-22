@@ -34,7 +34,6 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 
   const updated = await prisma.sheetPage.update({ where: { id }, data })
 
-  // 同步到对应 ExcelSheet
   if (page.sheetId) {
     const sheetData: any = {}
     if (data.name) sheetData.name = data.name
@@ -63,7 +62,6 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
     return Response.json({ error: '无权限' }, { status: 403 })
   }
 
-  // 删页面前删对应 sheet（级联删行）
   if (page.sheetId) {
     await prisma.excelSheet.delete({ where: { id: page.sheetId } }).catch(() => {})
   }

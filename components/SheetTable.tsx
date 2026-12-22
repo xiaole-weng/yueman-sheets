@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
+type UndoItem = { rowId: number; prevData: Record<string, any>; nextData: Record<string, any> }
 
 const ROW_H = 34
 const BLANK_COUNT = 20
@@ -21,6 +22,12 @@ function parseClipboardText(text: string): string[][] {
   const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
   while (rows.length && rows[rows.length - 1] === '') rows.pop()
   return rows.map(r => r.split('\t'))
+}
+
+function chunk<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size))
+  return out
 }
 
 export function SheetTable({
@@ -57,10 +64,10 @@ export function SheetTable({
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const boxRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const undoStackRef = useRef<UndoItem[]>([])
+  const redoStackRef = useRef<UndoItem[]>([])
 
-  // 表头/列接口：页面模式走 /api/pages/[pageId]；sheet 模式走 /api/sheets/[sheetId]
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
-  // 列增删接口：都基于真实 sheetId
   const columnsApi = `/api/sheets/${sheetId}/columns`
 
   async function loadAll() {
@@ -93,14 +100,54 @@ export function SheetTable({
     }
   }, [])
 
-  function saveCell(row: Row, key: string, value: any) {
+  function saveCell(row: Row, key: string, value: any, recordUndo = true) {
     if (readOnly) return
+    const prevData = { ...row.data }
     const next = { ...row, data: { ...row.data, [key]: value } }
     setRows(rs => rs.map(r => r.id === row.id ? next : r))
+    if (recordUndo) {
+      undoStackRef.current.push({ rowId: row.id, prevData, nextData: { ...next.data } })
+      if (undoStackRef.current.length > 100) undoStackRef.current.shift()
+      redoStackRef.current = []
+    }
     fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: next.data, version: row.version }),
+    }).then(r => r.json()).then(d => {
+      if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
+    })
+  }
+
+  function undo() {
+    const item = undoStackRef.current.pop()
+    if (!item) return alert('没有可撤销的操作')
+    const row = rows.find(r => r.id === item.rowId)
+    if (!row) return alert('该行已不存在')
+    redoStackRef.current.push(item)
+    const next = { ...row, data: item.prevData }
+    setRows(rs => rs.map(r => r.id === row.id ? next : r))
+    fetch(`/api/rows/${row.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: item.prevData, version: row.version }),
+    }).then(r => r.json()).then(d => {
+      if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
+    })
+  }
+
+  function redo() {
+    const item = redoStackRef.current.pop()
+    if (!item) return alert('没有可恢复的操作')
+    const row = rows.find(r => r.id === item.rowId)
+    if (!row) return alert('该行已不存在')
+    undoStackRef.current.push(item)
+    const next = { ...row, data: item.nextData }
+    setRows(rs => rs.map(r => r.id === row.id ? next : r))
+    fetch(`/api/rows/${row.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: item.nextData, version: row.version }),
     }).then(r => r.json()).then(d => {
       if (d.row) setRows(rs => rs.map(r => r.id === d.row.id ? d.row : r))
     })
@@ -209,7 +256,6 @@ export function SheetTable({
     if (res.ok) {
       const d = await res.json()
       setCols(d.columns)
-      // 页面模式同步 page.columns
       if (isPage && pageId) {
         await fetch(`/api/pages/${pageId}`, {
           method: 'PATCH',
@@ -257,8 +303,10 @@ export function SheetTable({
 
   async function clearRow(row: Row) {
     if (readOnly || row._blank) return
+    const prevData = { ...row.data }
     const empty: Record<string, any> = {}
     cols.forEach(c => { empty[c.key] = '' })
+    undoStackRef.current.push({ rowId: row.id, prevData, nextData: empty })
     setRows(rs => rs.map(r => r.id === row.id ? { ...r, data: empty } : r))
     await fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
@@ -281,7 +329,7 @@ export function SheetTable({
   async function openHistory(rowId?: number) {
     const rid = rowId ?? selectedRow
     if (!rid) return alert('请先选中一行')
-    const res = await fetch(`/api/history?table=ExcelRow&recordId=${rid}`)
+    const res = await fetch(`/api/history?table=ExcelRow&recordId=${rid}&limit=50`)
     if (res.ok) {
       setHistory((await res.json()).list || [])
       setHistoryOpen(true)
@@ -392,12 +440,17 @@ export function SheetTable({
       payload.push({ id: targetRow?.id ?? null, data })
     }
 
-    const res = await fetch('/api/rows/batch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId, rows: payload }),
-    })
-    if (!res.ok) alert('粘贴失败：' + (await res.text()))
+    for (const batch of chunk(payload, 500)) {
+      const res = await fetch('/api/rows/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId, rows: batch }),
+      })
+      if (!res.ok) {
+        alert('粘贴失败：' + (await res.text()))
+        break
+      }
+    }
     await loadAll()
   }
 
@@ -414,6 +467,17 @@ export function SheetTable({
     if (readOnly) return
     const tag = (e.target as HTMLElement)?.tagName
     const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      e.preventDefault()
+      undo()
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault()
+      redo()
+      return
+    }
 
     if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput) {
       if (selectedRow != null) {
@@ -443,7 +507,7 @@ export function SheetTable({
   return (
     <div
       ref={rootRef}
-      className="space-y-2"
+      className="space-y-2 outline-none"
       onPaste={handlePaste}
       onCopy={handleCopy}
       onKeyDown={handleKeyDown}
@@ -461,8 +525,8 @@ export function SheetTable({
         {!readOnly && selectedCol && <button onClick={deleteColumn} className="border rounded px-2 py-1">删除选中列</button>}
         <button disabled={selectedRow == null} onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border rounded px-2 py-1 disabled:opacity-40">清除本行</button>
         <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">历史</button>
-        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">撤销</button>
-        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">恢复</button>
+        <button onClick={undo} className="border rounded px-2 py-1">撤销</button>
+        <button onClick={redo} className="border rounded px-2 py-1">恢复</button>
         <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
         <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
         {allSelected && <button onClick={clearAllRows} className="border rounded px-2 py-1">清除全表内容</button>}
@@ -479,7 +543,7 @@ export function SheetTable({
 
       {historyOpen && (
         <div className="border rounded p-3 bg-white">
-          <div className="font-bold mb-2">历史记录</div>
+          <div className="font-bold mb-2">历史记录（最近 50 条）</div>
           <ul className="space-y-1 text-sm max-h-64 overflow-auto">
             {history.map(h => (
               <li key={h.id} className="flex justify-between">
@@ -658,7 +722,16 @@ export function SheetTable({
                   style={{ ...rowStyle(r), height: ROW_H }}
                   onClick={() => { setSelectedRow(r.id); flash(r.id) }}
                 >
-                  <td className={`p-1 border text-xs text-gray-500 cursor-pointer ${selectedRow === r.id ? 'bg-blue-100' : ''}`}>
+                  <td
+                    tabIndex={0}
+                    onFocus={() => setSelectedRow(r.id)}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setSelectedRow(r.id)
+                      rootRef.current?.focus()
+                    }}
+                    className={`p-1 border text-xs text-gray-500 cursor-pointer ${selectedRow === r.id ? 'bg-blue-100' : ''}`}
+                  >
                     {r._blank ? '' : start + i + 1}
                   </td>
                   {cols.map(c => (

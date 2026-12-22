@@ -10,14 +10,14 @@ const DEFAULT_COLUMNS = [
 
 async function ensurePageSheet(page: any, ownerId: number | null) {
   if (page.sheetId) return page
-  // 找或建虚拟 file
+  const virtualOwnerId = ownerId ?? page.ownerId ?? 1
   let file = await prisma.excelFile.findFirst({
-    where: { ownerId: ownerId ?? 0, fileName: '__pages__' },
+    where: { ownerId: virtualOwnerId, fileName: '__pages__' },
   })
   if (!file) {
     file = await prisma.excelFile.create({
       data: {
-        ownerId: ownerId ?? 0,
+        ownerId: virtualOwnerId,
         fileName: '__pages__',
         fileType: 'virtual',
         parseStatus: 'done',
@@ -48,7 +48,6 @@ export async function GET() {
     where,
     orderBy: { sortOrder: 'asc' },
   })
-  // 懒补 sheetId
   for (const p of pages) {
     if (!p.sheetId) {
       await ensurePageSheet(p, p.ownerId ?? null)
@@ -62,20 +61,24 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const user = await requireUser()
-  const { name } = await req.json()
-  if (!name) return Response.json({ error: '页面名不能为空' }, { status: 400 })
-  const max = await prisma.sheetPage.aggregate({ _max: { sortOrder: true } })
-  const ownerId = user.role === 'user' ? user.id : null
-  const page = await prisma.sheetPage.create({
-    data: {
-      ownerId,
-      name,
-      sortOrder: (max._max.sortOrder ?? 0) + 1,
-      columns: DEFAULT_COLUMNS as any,
-    },
-  })
-  await ensurePageSheet(page, ownerId)
-  const fresh = await prisma.sheetPage.findUnique({ where: { id: page.id } })
-  return Response.json({ page: fresh })
+  try {
+    const user = await requireUser()
+    const { name } = await req.json()
+    if (!name) return Response.json({ error: '页面名不能为空' }, { status: 400 })
+    const max = await prisma.sheetPage.aggregate({ _max: { sortOrder: true } })
+    const ownerId = user.role === 'user' ? user.id : null
+    const page = await prisma.sheetPage.create({
+      data: {
+        ownerId,
+        name,
+        sortOrder: (max._max.sortOrder ?? 0) + 1,
+        columns: DEFAULT_COLUMNS as any,
+      },
+    })
+    await ensurePageSheet(page, ownerId)
+    const fresh = await prisma.sheetPage.findUnique({ where: { id: page.id } })
+    return Response.json({ page: fresh })
+  } catch (e: any) {
+    return Response.json({ error: e?.message || '新增页面失败' }, { status: 500 })
+  }
 }

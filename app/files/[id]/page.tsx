@@ -48,8 +48,15 @@ export default function FileDetailPage() {
     })
     if (res.ok) {
       const d = await res.json()
-      setPages((ps) => [...ps, d.page])
-      setActivePage(d.page.id)
+      if (d.page?.sheetId) {
+        setPages((ps) => [...ps, d.page])
+        setActivePage(d.page.id)
+      } else {
+        await loadPages()
+        setActivePage(d.page.id)
+      }
+    } else {
+      alert('新增页面失败：' + (await res.text()))
     }
   }
 
@@ -129,7 +136,7 @@ export default function FileDetailPage() {
             sheetId={page.sheetId}
             pageId={page.id}
             mode="page"
-            columns={(page.columns as any) || (sheet?.columns as any) || []}
+            columns={(page.columns as any) || []}
             conditions={page.conditions || []}
             readOnly={false}
           />
