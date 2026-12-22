@@ -22,6 +22,7 @@ const rowsCache = new Map<number, Row[]>()
 const filterCache = new Map<number, FilterState>()
 const undoCache = new Map<number, UndoItem[]>()
 const redoCache = new Map<number, UndoItem[]>()
+const colsCache = new Map<number, Col[]>()
 
 function normalizeCols(input: any[]): Col[] {
   return (input || []).map((c: any) => ({
@@ -29,6 +30,31 @@ function normalizeCols(input: any[]): Col[] {
     label: c.label ?? c.title ?? c.key,
     width: c.width,
   }))
+}
+
+function saveColsCache(sheetId: number, cols: Col[]) {
+  colsCache.set(sheetId, cols)
+  try {
+    const obj: any = {}
+    colsCache.forEach((v, k) => { obj[k] = v })
+    sessionStorage.setItem('sheet_cols_cache', JSON.stringify(obj))
+  } catch {}
+}
+
+function loadColsCache(sheetId: number): Col[] | undefined {
+  if (colsCache.has(sheetId)) return colsCache.get(sheetId)
+  try {
+    const raw = sessionStorage.getItem('sheet_cols_cache')
+    if (!raw) return undefined
+    const obj = JSON.parse(raw)
+    const item = obj?.[String(sheetId)]
+    if (!item) return undefined
+    const list = normalizeCols(item)
+    colsCache.set(sheetId, list)
+    return list
+  } catch {
+    return undefined
+  }
 }
 
 function parseDate(v: string) {
@@ -103,7 +129,7 @@ export function SheetTable({
 }) {
   const isPage = mode === 'page'
   const initialFilter = loadFilterCacheFromSession(sheetId)
-  const [cols, setCols] = useState<Col[]>(() => normalizeCols(columns))
+  const [cols, setCols] = useState<Col[]>(() => loadColsCache(sheetId) || normalizeCols(columns))
   const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState(initialFilter?.query || '')
@@ -134,9 +160,11 @@ export function SheetTable({
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
   const columnsApi = `/api/sheets/${sheetId}/columns`
 
+  // 后端 columns 更新时，如果本地没有缓存才覆盖，避免切回时丢手动列宽
   useEffect(() => {
-    setCols(normalizeCols(columns))
-  }, [columns])
+    const cached = loadColsCache(sheetId)
+    if (!cached) setCols(normalizeCols(columns))
+  }, [columns, sheetId])
 
   useEffect(() => {
     const f = loadFilterCacheFromSession(sheetId)
@@ -155,7 +183,6 @@ export function SheetTable({
     saveFilterCache(sheetId, { query, filters, colorFilter, scrollTop })
   }, [sheetId, query, filters, colorFilter, scrollTop])
 
-  // 恢复滚动位置
   useEffect(() => {
     if (!boxRef.current) return
     const target = loadFilterCacheFromSession(sheetId)?.scrollTop || 0
@@ -195,7 +222,6 @@ export function SheetTable({
       const t = e.target as HTMLElement
       if (!t.closest('.sheet-filter-panel')) setOpenCol(null)
       if (!t.closest('th') && !t.closest('.toolbar')) setSelectedCol(null)
-      // 点击非 # 表头且非表格内部时取消全选
       const isHashTh = t.closest('th')?.firstElementChild?.textContent?.trim() === '#'
       if (!isHashTh && allSelected) setAllSelected(false)
     }
@@ -295,8 +321,7 @@ export function SheetTable({
     if (first?.bg) base.backgroundColor = first.bg
     if (first?.font) base.color = first.font
     if (flashRow === row.id) base.backgroundColor = '#fde68a'
-    if (selectedRow === row.id) base.backgroundColor = '#e0f2fe'
-    if (allSelected) base.backgroundColor = '#e0f2fe'
+    if (selectedRow === row.id || allSelected) base.backgroundColor = '#e0f2fe'
     return base
   }
 
@@ -369,6 +394,17 @@ export function SheetTable({
     await loadAll()
   }
 
+  async function persistCols(nextCols: Col[]) {
+    saveColsCache(sheetId, nextCols)
+    try {
+      await fetch(colsApi, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ columns: nextCols }),
+      })
+    } catch {}
+  }
+
   async function addColumn() {
     if (readOnly) return
     if (!selectedCol) return alert('请先点击表头选中一列')
@@ -392,11 +428,9 @@ export function SheetTable({
       }
     }
     if (isPage && pageId) {
-      await fetch(`/api/pages/${pageId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ columns: currentCols }),
-      })
+      await persistCols(currentCols)
+    } else {
+      saveColsCache(sheetId, currentCols)
     }
   }
 
@@ -410,11 +444,9 @@ export function SheetTable({
       setCols(nextCols)
       setSelectedCol(null)
       if (isPage && pageId) {
-        await fetch(`/api/pages/${pageId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ columns: nextCols }),
-        })
+        await persistCols(nextCols)
+      } else {
+        saveColsCache(sheetId, nextCols)
       }
     } else {
       alert('删除列失败')
@@ -499,13 +531,21 @@ export function SheetTable({
     const startX = e.clientX
     const col = cols.find(c => c.key === key)
     const startW = col?.width || 100
+    let latest = cols
     function onMove(ev: MouseEvent) {
       const w = Math.max(40, startW + ev.clientX - startX)
-      setCols(cs => cs.map(c => c.key === key ? { ...c, width: w } : c))
+      latest = cols.map(c => c.key === key ? { ...c, width: w } : c)
+      setCols(latest)
     }
     function onUp() {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      saveColsCache(sheetId, latest)
+      fetch(colsApi, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ columns: latest }),
+      }).catch(() => {})
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
@@ -604,7 +644,6 @@ export function SheetTable({
         setSelectedRow(row.id)
       }
     } else {
-      saveCell(targetRow, '__paste__', undefined, false)
       const next = { ...targetRow, data }
       updateRows(rows.map(r => r.id === targetRow.id ? next : r))
       fetch(`/api/rows/${targetRow.id}`, {
@@ -623,7 +662,6 @@ export function SheetTable({
     const matrix = text ? parseClipboardText(text) : []
     e.preventDefault()
 
-    // 选中单行且没有列/只有整行时，粘贴到下一行
     if (selectedRow != null && !selectedCol && matrix.length > 0) {
       const idx = allRows.findIndex(r => r.id === selectedRow)
       const target = allRows[idx + 1]
@@ -858,6 +896,7 @@ export function SheetTable({
                           }}
                           onBlur={async () => {
                             setEditingCol(null)
+                            saveColsCache(sheetId, cols)
                             const res = await fetch(colsApi, {
                               method: 'PATCH',
                               headers: { 'Content-Type': 'application/json' },
@@ -1024,13 +1063,12 @@ export function SheetTable({
                           onChange={e => saveCell(r, c.key, e.target.value)}
                           onFocus={() => { setSelectedRow(r.id); setSelectedCol(c.key); setAllSelected(false) }}
                           onKeyDown={e => {
-                            const tag = (e.target as HTMLElement)?.tagName
                             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
                               const row = rows.find(x => x.id === selectedRow)
                               if (row && selectedCol) {
                                 const val = String(row.data[selectedCol] ?? '')
                                 copiedRowRef.current = { [selectedCol]: val }
-                                e.clipboardData?.setData('text/plain', val)
+                                navigator.clipboard?.writeText(val).catch(() => {})
                                 e.preventDefault()
                               }
                               return
