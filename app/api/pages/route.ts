@@ -2,11 +2,11 @@ import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
-const DEFAULT_COLUMNS = [
-  { key: 'col0', label: 'A', width: 140 },
-  { key: 'col1', label: 'B', width: 140 },
-  { key: 'col2', label: 'C', width: 140 },
-]
+const DEFAULT_COLUMNS = Array.from({ length: 10 }).map((_, i) => ({
+  key: `col${i}`,
+  label: String.fromCharCode(65 + i),
+  width: 140,
+}))
 
 async function ensurePageSheet(page: any, ownerId: number | null) {
   if (page.sheetId) return page

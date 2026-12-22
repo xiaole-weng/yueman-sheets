@@ -4,6 +4,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
 type UndoItem = { rowId: number; prevData: Record<string, any>; nextData: Record<string, any> }
+type FilterState = {
+  query: string
+  filters: Record<string, Set<string>>
+  colorFilter: 'none' | 'green' | 'red' | null
+}
 
 const ROW_H = 34
 const BLANK_COUNT = 20
@@ -12,8 +17,8 @@ const COLOR_PALETTE = [
   '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
 ]
 
-// 按 sheetId 缓存行数据，切换 sheet/页面时秒开
 const rowsCache = new Map<number, Row[]>()
+const filterCache = new Map<number, FilterState>()
 
 function normalizeCols(input: any[]): Col[] {
   return (input || []).map((c: any) => ({
@@ -31,7 +36,6 @@ function parseDate(v: string) {
 
 function parseClipboardText(text: string): string[][] {
   const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
-  // 去掉首尾空行，避免粘贴后前面出现大量空白行
   while (rows.length && rows[0].trim() === '') rows.shift()
   while (rows.length && rows[rows.length - 1].trim() === '') rows.pop()
   return rows.map(r => r.split('\t'))
@@ -83,10 +87,28 @@ export function SheetTable({
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
   const columnsApi = `/api/sheets/${sheetId}/columns`
 
-  // 同步列定义（切换页面/sheet 时）
   useEffect(() => {
     setCols(normalizeCols(columns))
   }, [columns])
+
+  // 切换 sheet 时恢复该 sheet 的筛选状态
+  useEffect(() => {
+    const f = filterCache.get(sheetId)
+    if (f) {
+      setQuery(f.query)
+      setFilters(f.filters)
+      setColorFilter(f.colorFilter)
+    } else {
+      setQuery('')
+      setFilters({})
+      setColorFilter(null)
+    }
+  }, [sheetId])
+
+  // 保存筛选状态到缓存
+  useEffect(() => {
+    filterCache.set(sheetId, { query, filters, colorFilter })
+  }, [sheetId, query, filters, colorFilter])
 
   async function loadAll() {
     const cached = rowsCache.get(sheetId)
@@ -276,25 +298,31 @@ export function SheetTable({
   async function addColumn() {
     if (readOnly) return
     if (!selectedCol) return alert('请先点击表头选中一列')
-    const label = prompt('新列名')
-    if (!label) return
+    const countStr = prompt('插入列数量', '1')
+    if (!countStr) return
+    const count = Math.max(1, Math.min(100, Number(countStr) || 1))
     const idx = cols.findIndex(c => c.key === selectedCol) + 1
-    const res = await fetch(columnsApi, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label, index: idx }),
-    })
-    if (res.ok) {
-      const d = await res.json()
-      const nextCols = normalizeCols(d.columns)
-      setCols(nextCols)
-      if (isPage && pageId) {
-        await fetch(`/api/pages/${pageId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ columns: nextCols }),
-        })
+    let currentCols = cols
+    for (let i = 0; i < count; i++) {
+      const label = prompt(`第 ${i + 1} 列列名`, `新列${i + 1}`)
+      if (!label) break
+      const res = await fetch(columnsApi, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label, index: idx + i }),
+      })
+      if (res.ok) {
+        const d = await res.json()
+        currentCols = normalizeCols(d.columns)
+        setCols(currentCols)
       }
+    }
+    if (isPage && pageId) {
+      await fetch(`/api/pages/${pageId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ columns: currentCols }),
+      })
     }
   }
 
@@ -470,7 +498,6 @@ export function SheetTable({
     const rowStart = startRowIdx < 0 ? 0 : startRowIdx
     const colStart = startColIdx < 0 ? 0 : startColIdx
 
-    // 仅当明确没有选中任何行/列、且粘贴内容很多时，才询问是否清空整表
     const looksLikeFullTable = selectedRow == null && selectedCol == null && rowStart === 0 && colStart === 0
     let clearFirst = false
     if (looksLikeFullTable) {
@@ -525,10 +552,45 @@ export function SheetTable({
     e.preventDefault()
   }
 
+  function focusCell(rowId: number, colKey: string) {
+    requestAnimationFrame(() => {
+      const el = rootRef.current?.querySelector(
+        `input[data-row-id="${rowId}"][data-col-key="${colKey}"]`
+      ) as HTMLInputElement | null
+      if (el) {
+        el.focus()
+        el.select?.()
+      }
+    })
+  }
+
+  function moveSelectedRow(delta: number) {
+    if (!displayed.length) return
+    let idx = selectedRow != null ? displayed.findIndex(r => r.id === selectedRow) : -1
+    if (idx < 0) idx = 0
+    const nextIdx = Math.max(0, Math.min(displayed.length - 1, idx + delta))
+    const nextRow = displayed[nextIdx]
+    if (!nextRow) return
+    setSelectedRow(nextRow.id)
+    const key = selectedCol || cols[0]?.key
+    if (key) focusCell(nextRow.id, key)
+  }
+
   function handleKeyDown(e: React.KeyboardEvent) {
     if (readOnly) return
     const tag = (e.target as HTMLElement)?.tagName
     const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+
+    if (e.shiftKey && e.key === 'ArrowDown') {
+      e.preventDefault()
+      moveSelectedRow(1)
+      return
+    }
+    if (e.shiftKey && e.key === 'ArrowUp') {
+      e.preventDefault()
+      moveSelectedRow(-1)
+      return
+    }
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault()
@@ -817,6 +879,8 @@ export function SheetTable({
                       ) : (
                         <input
                           disabled={readOnly}
+                          data-row-id={r.id}
+                          data-col-key={c.key}
                           value={displayValue(c.key, r.data[c.key])}
                           onChange={e => saveCell(r, c.key, e.target.value)}
                           onFocus={() => { setSelectedRow(r.id); setSelectedCol(c.key) }}
@@ -824,6 +888,14 @@ export function SheetTable({
                             if (e.key === 'Delete' && !e.ctrlKey && !e.metaKey) {
                               e.preventDefault()
                               saveCell(r, c.key, '')
+                            }
+                            if (e.shiftKey && e.key === 'ArrowDown') {
+                              e.preventDefault()
+                              moveSelectedRow(1)
+                            }
+                            if (e.shiftKey && e.key === 'ArrowUp') {
+                              e.preventDefault()
+                              moveSelectedRow(-1)
                             }
                           }}
                           className="w-full bg-transparent outline-none"

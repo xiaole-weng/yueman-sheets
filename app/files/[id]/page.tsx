@@ -75,11 +75,11 @@ export default function FileDetailPage() {
   const sheet = file.sheets.find((s: any) => s.id === sheetId)
   const page = pages.find((p) => p.id === activePage)
 
-  const defaultPageColumns = [
-    { key: 'col0', label: 'A', width: 140 },
-    { key: 'col1', label: 'B', width: 140 },
-    { key: 'col2', label: 'C', width: 140 },
-  ]
+  const defaultPageColumns = Array.from({ length: 10 }).map((_, i) => ({
+    key: `col${i}`,
+    label: String.fromCharCode(65 + i),
+    width: 140,
+  }))
 
   return (
     <div className="p-4 space-y-3">
