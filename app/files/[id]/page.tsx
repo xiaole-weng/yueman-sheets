@@ -48,7 +48,7 @@ export default function FileDetailPage() {
     })
     if (res.ok) {
       const d = await res.json()
-      setPages(ps => [...ps, d.page])
+      setPages((ps) => [...ps, d.page])
       setActivePage(d.page.id)
     }
   }
@@ -57,7 +57,7 @@ export default function FileDetailPage() {
     if (!confirm(`确定删除页面「${pageName}」？`)) return
     const res = await fetch(`/api/pages/${pageId}`, { method: 'DELETE' })
     if (res.ok) {
-      setPages(ps => ps.filter(p => p.id !== pageId))
+      setPages((ps) => ps.filter((p) => p.id !== pageId))
       if (activePage === pageId) setActivePage(null)
     } else {
       alert('删除失败')
@@ -66,6 +66,13 @@ export default function FileDetailPage() {
 
   if (!file) return <div className="p-6">加载中…</div>
   const sheet = file.sheets.find((s: any) => s.id === sheetId)
+  const page = pages.find((p) => p.id === activePage)
+
+  const defaultPageColumns = [
+    { key: 'col0', title: 'A', width: 140 },
+    { key: 'col1', title: 'B', width: 140 },
+    { key: 'col2', title: 'C', width: 140 },
+  ]
 
   return (
     <div className="p-4 space-y-3">
@@ -88,7 +95,7 @@ export default function FileDetailPage() {
             {s.name}
           </button>
         ))}
-        {pages.map(p => (
+        {pages.map((p) => (
           <span key={p.id} className="inline-flex items-center">
             <button
               onClick={() => { setActivePage(p.id); setSheetId(null) }}
@@ -107,7 +114,6 @@ export default function FileDetailPage() {
             </button>
           </span>
         ))}
-        {/* 新增页面按钮：排在所有页面（含“小米”）之后，同一行 */}
         <button onClick={addPage} className="px-3 py-1 rounded text-sm border bg-white">+ 新增页面</button>
       </div>
 
@@ -121,9 +127,18 @@ export default function FileDetailPage() {
         />
       )}
 
-      {activePage != null && (
-        <div className="border rounded p-4 bg-white">
-          <div className="text-sm text-gray-500 mb-2">页面：{pages.find(p => p.id === activePage)?.name}</div>
+      {page && (
+        <div className="space-y-2">
+          <div className="text-sm text-gray-500">页面：{page.name}</div>
+          <SheetTable
+            key={`page-${page.id}`}
+            sheetId={page.id}
+            pageId={page.id}
+            mode="page"
+            columns={(page.columns as any) || defaultPageColumns}
+            conditions={page.conditions || []}
+            readOnly={false}
+          />
         </div>
       )}
     </div>

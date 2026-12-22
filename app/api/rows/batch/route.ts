@@ -1,0 +1,33 @@
+import { NextRequest } from 'next/server'
+import { prisma } from '@/lib/db'
+import { requireUser } from '@/lib/auth'
+
+export async function POST(req: NextRequest) {
+  const user = await requireUser()
+  const body = await req.json().catch(() => ({}))
+  const sheetId = body?.sheetId != null ? Number(body.sheetId) : null
+  const rows: any[] = Array.isArray(body?.rows) ? body.rows : []
+
+  if (!Number.isFinite(sheetId) || rows.length === 0) {
+    return Response.json({ error: '参数错误' }, { status: 400 })
+  }
+
+  const sheet = await prisma.excelSheet.findUnique({
+    where: { id: sheetId! },
+    include: { file: true },
+  })
+  if (!sheet) return Response.json({ error: '工作表不存在' }, { status: 404 })
+  if (user.role !== 'super_admin' && sheet.file?.ownerId !== user.id) {
+    return Response.json({ error: '无权限' }, { status: 403 })
+  }
+
+  await prisma.$transaction(
+    rows.map((r) =>
+      r.id
+        ? prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })
+        : prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data } })
+    )
+  )
+
+  return Response.json({ ok: true, count: rows.length })
+}
