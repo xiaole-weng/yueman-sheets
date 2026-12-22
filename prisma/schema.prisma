@@ -86,3 +86,13 @@ model SheetPage {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+model RecordHistory {
+  id        Int      @id @default(autoincrement())
+  tableName String
+  recordId  Int
+  snapshot  Json
+  changedBy Int?
+  changedAt DateTime @default(now())
+  reason    String?
+}
