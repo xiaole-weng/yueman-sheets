@@ -32,16 +32,20 @@ function excelDateToStr(n: number): string {
   return d.toISOString().slice(0, 10)
 }
 
-function cellToValue(v: any): any {
+function isDateLabel(label: string) {
+  return /日期|时间|出生|下款|结束|收款/.test(label)
+}
+
+function cellToValue(v: any, label = '', isDateCol = false): any {
   if (v == null) return ''
   if (typeof v === 'number') {
-    if (v > 40000 && v < 60000) return excelDateToStr(v)
+    if (isDateCol && v > 20000 && v < 80000) return excelDateToStr(v)
     return v
   }
   if (typeof v === 'string' || typeof v === 'boolean') return v
   if (v instanceof Date) return v.toISOString().slice(0, 10)
   if (typeof v === 'object') {
-    if ('result' in v) return cellToValue(v.result)
+    if ('result' in v) return cellToValue(v.result, label, isDateCol)
     if ('text' in v) return v.text
     if ('richText' in v && Array.isArray(v.richText)) {
       return v.richText.map((t: any) => t.text || '').join('')
@@ -60,12 +64,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
   if (!file.data) return Response.json({ error: '缺少原文件' }, { status: 400 })
 
-  if (file.parseStatus === 'parsing') {
-    return Response.json({ ok: true, status: 'parsing' })
-  }
-  if (file.parseStatus === 'done' && file.parsed) {
-    return Response.json({ ok: true, status: 'done' })
-  }
+  if (file.parseStatus === 'parsing') return Response.json({ ok: true, status: 'parsing' })
+  if (file.parseStatus === 'done' && file.parsed) return Response.json({ ok: true, status: 'done' })
 
   await prisma.excelFile.update({
     where: { id },
@@ -73,9 +73,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
 
   setImmediate(() => {
-    parseFile(id).catch(e => {
-      console.error('parse background error:', e)
-    })
+    parseFile(id).catch(e => console.error('parse background error:', e))
   })
 
   return Response.json({ ok: true, status: 'parsing' })
@@ -165,7 +163,9 @@ async function parseFile(id: number) {
         let maxCol = 0
         row.eachCell({ includeEmpty: true }, (cell: any, colNumber: number) => {
           maxCol = Math.max(maxCol, colNumber)
-          obj[`col_${colNumber - 1}`] = cellToValue(cell.value)
+          const key = `col_${colNumber - 1}`
+          const label = rowIndex === 0 ? '' : ''
+          obj[key] = cellToValue(cell.value, label, false)
         })
 
         if (rowIndex === 0) {
@@ -187,9 +187,7 @@ async function parseFile(id: number) {
             if (best && best[1] >= 1) {
               statusKeyDetected = best[0]
               statusDetected = true
-              columns = columns.map(c =>
-                c.key === statusKeyDetected ? { ...c, key: 'col_status', label: '状态' } : c
-              )
+              columns = columns.map(c => c.key === statusKeyDetected ? { ...c, key: 'col_status', label: '状态' } : c)
               await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
             }
           }

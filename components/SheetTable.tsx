@@ -25,6 +25,7 @@ export function SheetTable({
   const [query, setQuery] = useState('')
   const [showYear, setShowYear] = useState(false)
   const [filters, setFilters] = useState<Record<string, Set<string>>>({})
+  const [colorFilter, setColorFilter] = useState<'none' | 'green' | 'red' | null>(null)
   const [openCol, setOpenCol] = useState<string | null>(null)
   const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [searchFilter, setSearchFilter] = useState('')
@@ -37,7 +38,7 @@ export function SheetTable({
   const [rangeStart, setRangeStart] = useState<{ r: number; c: number } | null>(null)
   const [rangeEnd, setRangeEnd] = useState<{ r: number; c: number } | null>(null)
   const [selecting, setSelecting] = useState(false)
-  const [merges, setMerges] = useState<string[]>([])
+  const [allSelected, setAllSelected] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
   const clip = useRef<string>('')
 
@@ -51,24 +52,14 @@ export function SheetTable({
     setLoading(false)
   }
 
-  async function loadMerges() {
-    const res = await fetch(`/api/files/${sheetId}`)
-    if (res.ok) {
-      const data = await res.json()
-      const s = data.file?.sheets?.find((x: any) => x.id === sheetId)
-      if (s?.merges) setMerges(s.merges)
-    }
-  }
-
   useEffect(() => { loadAll() }, [sheetId])
-  useEffect(() => { loadMerges() }, [sheetId])
 
   useEffect(() => {
     const el = boxRef.current
     if (!el) return
     setViewH(el.clientHeight)
     const onResize = () => setViewH(el.clientHeight)
-    const onUp = () => { setSelecting(false); setRangeStart(null) }
+    const onUp = () => { setSelecting(false) }
     window.addEventListener('resize', onResize)
     window.addEventListener('mouseup', onUp)
     const onClick = (e: MouseEvent) => {
@@ -88,14 +79,6 @@ export function SheetTable({
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedRow != null) {
         const row = rows.find(r => r.id === selectedRow)
         if (row) clearRow(row)
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedRow != null) {
-        const row = rows.find(r => r.id === selectedRow)
-        if (row) copyRow(row)
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && selectedRow != null) {
-        const row = rows.find(r => r.id === selectedRow)
-        if (row) pasteRow(row)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -157,8 +140,11 @@ export function SheetTable({
     for (const [k, set] of Object.entries(filters)) {
       if (set.size > 0 && !set.has(String(r.data[k] ?? ''))) return false
     }
+    if (colorFilter === 'none' && statusOf(r) !== '') return false
+    if (colorFilter === 'green' && statusOf(r) !== '✅') return false
+    if (colorFilter === 'red' && statusOf(r) !== '❌') return false
     return true
-  }), [rows, query, filters, cols])
+  }), [rows, query, filters, colorFilter, cols])
 
   const blankRows: Row[] = useMemo(() => {
     return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
@@ -190,6 +176,22 @@ export function SheetTable({
     setSummary({ label: c.label, sum, avg, count })
   }
 
+  async function clearAllRows() {
+    if (readOnly) return
+    if (!confirm('清除所有数据行内容？表头保留')) return
+    for (const r of rows) {
+      if (r._blank) continue
+      const empty: Record<string, any> = {}
+      cols.forEach(c => { empty[c.key] = '' })
+      await fetch(`/api/rows/${r.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: empty, version: r.version }),
+      })
+    }
+    loadAll()
+  }
+
   async function addColumn() {
     if (readOnly) return
     if (!selectedCol) return alert('请先点击表头选中一列')
@@ -218,21 +220,17 @@ export function SheetTable({
     }
   }
 
-  function mergeRange() {
+  async function mergeRange() {
     if (readOnly || !rangeStart || !rangeEnd) return
     const r1 = Math.min(rangeStart.r, rangeEnd.r), r2 = Math.max(rangeStart.r, rangeEnd.r)
     const c1 = Math.min(rangeStart.c, rangeEnd.c), c2 = Math.max(rangeStart.c, rangeEnd.c)
     const ref = `${String.fromCharCode(65 + c1)}${r1 + 1}:${String.fromCharCode(65 + c2)}${r2 + 1}`
-    fetch(`/api/sheets/${sheetId}/merge`, {
+    await fetch(`/api/sheets/${sheetId}/merge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ref }),
-    }).then(r => r.json()).then(d => {
-      if (d.merges) {
-        setMerges(d.merges)
-        alert('已合并 ' + ref)
-      }
     })
+    alert('已合并 ' + ref)
   }
 
   async function addRow() {
@@ -247,31 +245,6 @@ export function SheetTable({
     if (res.ok) {
       const { row } = await res.json()
       setRows(rs => [...rs, row])
-    }
-  }
-
-  function copyRow(row: Row) {
-    clip.current = cols.map(c => String(row.data[c.key] ?? '')).join('\t')
-    try { navigator.clipboard?.writeText(clip.current) } catch {}
-  }
-
-  async function pasteRow(row: Row) {
-    if (!clip.current) return
-    const vals = clip.current.split('\t')
-    if (row._blank) {
-      const data: Record<string, any> = {}
-      cols.forEach((c, i) => { data[c.key] = vals[i] ?? '' })
-      const res = await fetch('/api/rows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, data }),
-      })
-      if (res.ok) {
-        const { row: saved } = await res.json()
-        setRows(rs => [...rs, saved])
-      }
-    } else {
-      cols.forEach((c, i) => { if (vals[i] !== undefined) saveCell(row, c.key, vals[i]) })
     }
   }
 
@@ -315,6 +288,21 @@ export function SheetTable({
     window.addEventListener('mouseup', onUp)
   }
 
+  function onHeaderPaste(e: React.ClipboardEvent) {
+    if (readOnly) return
+    const text = e.clipboardData.getData('text/plain')
+    if (!text) return
+    e.preventDefault()
+    const vals = text.split('\t')
+    const next = cols.map((c, i) => ({ ...c, label: vals[i] ?? c.label }))
+    setCols(next)
+    fetch(`/api/sheets/${sheetId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ columns: next }),
+    })
+  }
+
   const filterValues = (openCol ? columnValues[openCol] || [] : []).filter(v =>
     !searchFilter || v.includes(searchFilter)
   )
@@ -333,9 +321,7 @@ export function SheetTable({
     return map
   }
 
-  const isDateCol = (c: Col) => c.label.includes('日期') || c.label.includes('时间')
-
-  const mergedSet = useMemo(() => new Set(merges), [merges])
+  const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
 
   return (
     <div className="space-y-2">
@@ -352,13 +338,12 @@ export function SheetTable({
         {!readOnly && rangeStart && rangeEnd && <button onClick={mergeRange} className="border rounded px-2 py-1">合并选中</button>}
         {selectedRow != null && (
           <>
-            <button onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) copyRow(r) }} className="border rounded px-2 py-1">复制行</button>
-            <button onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) pasteRow(r) }} className="border rounded px-2 py-1">粘贴行</button>
             <button onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border rounded px-2 py-1">清除本行</button>
             <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
             <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
           </>
         )}
+        {allSelected && <button onClick={clearAllRows} className="border rounded px-2 py-1">清除全表内容</button>}
         <span className="text-gray-500">共 {displayed.length} 行</span>
         {loading && <span className="text-blue-600">加载中…</span>}
       </div>
@@ -382,9 +367,12 @@ export function SheetTable({
               <col style={{ width: 48 }} />
               {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
             </colgroup>
-            <thead style={{ position: 'sticky', top: 0, zIndex: 20, backgroundColor: '#f9fafb' }}>
+            <thead style={{ position: 'sticky', top: 0, zIndex: 20, backgroundColor: '#f9fafb' }} onPaste={onHeaderPaste}>
               <tr>
-                <th className="p-2 border text-left">#</th>
+                <th
+                  className={`p-2 border text-left cursor-pointer ${allSelected ? 'bg-blue-200' : ''}`}
+                  onClick={() => setAllSelected(v => !v)}
+                >#</th>
                 {cols.map(c => (
                   <th
                     key={c.key}
@@ -392,7 +380,22 @@ export function SheetTable({
                     onClick={() => { setSelectedCol(c.key); calcSummary(c) }}
                   >
                     <div className="flex items-center gap-1">
-                      <span>{c.label}</span>
+                      <input
+                        value={c.label}
+                        disabled={readOnly}
+                        onChange={e => {
+                          const next = cols.map(x => x.key === c.key ? { ...x, label: e.target.value } : x)
+                          setCols(next)
+                        }}
+                        onBlur={() => {
+                          fetch(`/api/sheets/${sheetId}`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ columns: cols }),
+                          })
+                        }}
+                        className="bg-transparent outline-none w-20 font-medium"
+                      />
                       <button
                         onClick={e => { e.stopPropagation(); setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter('') }}
                         className="text-xs text-gray-500 border rounded px-1"
@@ -481,9 +484,9 @@ export function SheetTable({
                           <div className="text-xs text-gray-500">
                             <div>按单元格背景颜色筛选</div>
                             <div className="flex gap-2 mt-1">
-                              <button onClick={() => setFilters(f => ({ ...f, [c.key]: new Set() }))} className="border rounded px-1">无</button>
-                              <button onClick={() => setFilters(f => ({ ...f, [c.key]: new Set(['✅']) }))} className="bg-green-200 rounded px-1">绿</button>
-                              <button onClick={() => setFilters(f => ({ ...f, [c.key]: new Set(['❌']) }))} className="bg-red-200 rounded px-1">红</button>
+                              <button onClick={() => setColorFilter(cf => cf === 'none' ? null : 'none')} className={`border rounded px-1 ${colorFilter === 'none' ? 'ring-2 ring-blue-500' : ''}`}>无</button>
+                              <button onClick={() => setColorFilter(cf => cf === 'green' ? null : 'green')} className={`bg-green-200 rounded px-1 ${colorFilter === 'green' ? 'ring-2 ring-blue-500' : ''}`}>绿</button>
+                              <button onClick={() => setColorFilter(cf => cf === 'red' ? null : 'red')} className={`bg-red-200 rounded px-1 ${colorFilter === 'red' ? 'ring-2 ring-blue-500' : ''}`}>红</button>
                             </div>
                           </div>
                         )}
@@ -514,12 +517,10 @@ export function SheetTable({
                       r.rowIndex <= Math.max(rangeStart.r, rangeEnd.r) &&
                       ci >= Math.min(rangeStart.c, rangeEnd.c) &&
                       ci <= Math.max(rangeStart.c, rangeEnd.c)
-                    const ref = `${String.fromCharCode(65 + ci)}${r.rowIndex + 1}`
-                    const isMergedStart = Array.from(mergedSet).some(m => m.startsWith(ref + ':'))
                     return (
                       <td
                         key={c.key}
-                        className={`p-1 border ${inRange ? 'bg-yellow-100' : ''}`}
+                        className={`p-1 border ${c.key === selectedCol ? 'bg-blue-50' : ''} ${inRange ? 'bg-yellow-100' : ''}`}
                         onMouseDown={() => { setRangeStart({ r: r.rowIndex, c: ci }); setRangeEnd({ r: r.rowIndex, c: ci }); setSelecting(true) }}
                         onMouseEnter={() => { if (selecting && rangeStart) setRangeEnd({ r: r.rowIndex, c: ci }) }}
                       >
@@ -527,18 +528,7 @@ export function SheetTable({
                           <select
                             disabled={readOnly}
                             value={String(r.data[c.key] ?? '')}
-                            onChange={e => {
-                              if (r._blank) {
-                                const data = Object.fromEntries(cols.map(col => [col.key, col.key === c.key ? e.target.value : '']))
-                                fetch('/api/rows', {
-                                  method: 'POST',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ sheetId, data }),
-                                }).then(x => x.json()).then(d => { if (d.row) setRows(rs => [...rs, d.row]) })
-                              } else {
-                                saveCell(r, c.key, e.target.value)
-                              }
-                            }}
+                            onChange={e => saveCell(r, c.key, e.target.value)}
                             className="w-full bg-transparent outline-none"
                           >
                             <option value="">—</option>
@@ -572,13 +562,7 @@ function ColorPicker({ label, onPick }: { label: string; onPick: (c: string) => 
     <div className="flex items-center gap-1 border rounded px-1 py-0.5">
       <span className="text-xs text-gray-500">{label}</span>
       {COLOR_PALETTE.map(c => (
-        <button
-          key={c}
-          onClick={() => onPick(c)}
-          className="w-4 h-4 rounded border"
-          style={{ backgroundColor: c }}
-          title={c}
-        />
+        <button key={c} onClick={() => onPick(c)} className="w-4 h-4 rounded border" style={{ backgroundColor: c }} title={c} />
       ))}
     </div>
   )
