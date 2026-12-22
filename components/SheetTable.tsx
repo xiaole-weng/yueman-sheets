@@ -39,6 +39,9 @@ export function SheetTable({
   const [rangeEnd, setRangeEnd] = useState<{ r: number; c: number } | null>(null)
   const [selecting, setSelecting] = useState(false)
   const [allSelected, setAllSelected] = useState(false)
+  const [history, setHistory] = useState<any[]>([])
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyRowId, setHistoryRowId] = useState<number | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const clip = useRef<string>('')
 
@@ -271,6 +274,35 @@ export function SheetTable({
     await saveCell(row, '__styles', styles)
   }
 
+  async function openHistory(rowId: number) {
+    const res = await fetch(`/api/history?table=ExcelRow&recordId=${rowId}`)
+    if (res.ok) {
+      setHistory((await res.json()).list || [])
+      setHistoryRowId(rowId)
+      setHistoryOpen(true)
+    }
+  }
+
+  async function restoreHistory(rowId: number, historyId: number) {
+    await fetch('/api/history/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tableName: 'ExcelRow', recordId: rowId, historyId }),
+    })
+    setHistoryOpen(false)
+    loadAll()
+  }
+
+  async function undoLast() {
+    if (selectedRow == null) return
+    await openHistory(selectedRow)
+  }
+
+  async function redoLast() {
+    if (selectedRow == null) return
+    await openHistory(selectedRow)
+  }
+
   function startResize(key: string, e: React.MouseEvent) {
     e.preventDefault()
     const startX = e.clientX
@@ -339,6 +371,9 @@ export function SheetTable({
         {selectedRow != null && (
           <>
             <button onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border rounded px-2 py-1">清除本行</button>
+            <button onClick={() => openHistory(selectedRow)} className="border rounded px-2 py-1">历史</button>
+            <button onClick={undoLast} className="border rounded px-2 py-1">撤销</button>
+            <button onClick={redoLast} className="border rounded px-2 py-1">恢复</button>
             <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
             <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
           </>
@@ -352,6 +387,21 @@ export function SheetTable({
         <div className="bg-blue-50 border border-blue-200 text-sm px-3 py-1.5 rounded">
           <strong>{summary.label}</strong>：求和 {summary.sum != null ? summary.sum.toFixed(2) : '-'}，平均值 {summary.avg != null ? summary.avg.toFixed(2) : '-'}，计数 {summary.count}
           <button onClick={() => setSummary(null)} className="ml-3 text-xs text-blue-600">关闭</button>
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="border rounded p-3 bg-white">
+          <div className="font-bold mb-2">历史记录</div>
+          <ul className="space-y-1 text-sm max-h-64 overflow-auto">
+            {history.map(h => (
+              <li key={h.id} className="flex justify-between">
+                <span>{new Date(h.changedAt).toLocaleString()} · {h.reason}</span>
+                <button onClick={() => restoreHistory(h.recordId, h.id)} className="text-blue-600">恢复</button>
+              </li>
+            ))}
+          </ul>
+          <button onClick={() => setHistoryOpen(false)} className="mt-2 text-gray-500">关闭</button>
         </div>
       )}
 
