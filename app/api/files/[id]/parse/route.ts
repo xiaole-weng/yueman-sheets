@@ -29,7 +29,10 @@ function extractConditions(xml: string) {
 
 function excelDateToStr(n: number): string {
   const d = new Date(Math.round((n - 25569) * 86400 * 1000))
-  return d.toISOString().slice(0, 10)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}/${m}/${day}`
 }
 
 function cellToValue(v: any, isDateCol = false): any {
@@ -39,7 +42,12 @@ function cellToValue(v: any, isDateCol = false): any {
     return v
   }
   if (typeof v === 'string' || typeof v === 'boolean') return v
-  if (v instanceof Date) return v.toISOString().slice(0, 10)
+  if (v instanceof Date) {
+    const y = v.getFullYear()
+    const m = String(v.getMonth() + 1).padStart(2, '0')
+    const day = String(v.getDate()).padStart(2, '0')
+    return `${y}/${m}/${day}`
+  }
   if (typeof v === 'object') {
     if ('result' in v) return cellToValue(v.result, isDateCol)
     if ('text' in v) return v.text
