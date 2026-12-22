@@ -127,12 +127,15 @@ export function SheetTable({ sheetId, columns, readOnly, pageId, mode = 'sheet' 
 
   const safeColumns = useMemo<Column[]>(() => {
     if (columns && columns.length > 0) return columns
-    return [
-      { key: 'col0', title: 'A', width: 140 },
-      { key: 'col1', title: 'B', width: 140 },
-      { key: 'col2', title: 'C', width: 140 },
-    ]
-  }, [columns])
+    if (mode === 'page') {
+      return [
+        { key: 'col0', title: 'A', width: 140 },
+        { key: 'col1', title: 'B', width: 140 },
+        { key: 'col2', title: 'C', width: 140 },
+      ]
+    }
+    return []
+  }, [columns, mode])
 
   async function loadRows() {
     setLoading(true)
@@ -327,9 +330,13 @@ export function SheetTable({ sheetId, columns, readOnly, pageId, mode = 'sheet' 
         <table className="min-w-full text-sm border-collapse">
           <thead>
             <tr>
-              {safeColumns.map((c) => (
-                <th key={c.key} className="border px-2 py-1 bg-gray-50 text-left" style={{ width: c.width }}>
-                  {c.title || c.name || c.key}
+              {safeColumns.map((c, idx) => (
+                <th
+                  key={c.key ?? idx}
+                  className="border px-2 py-1 bg-gray-50 text-left"
+                  style={{ width: c.width }}
+                >
+                  {c.title || c.name || c.label || c.key}
                 </th>
               ))}
             </tr>
