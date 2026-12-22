@@ -11,14 +11,29 @@ const COLOR_PALETTE = [
   '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
 ]
 
+function parseDate(v: string) {
+  const m = String(v ?? '').match(/^(\d{4})[\/\-年](\d{1,2})(?:[\/\-月](\d{1,2}))?/)
+  if (!m) return null
+  return { y: Number(m[1]), mo: Number(m[2]), d: m[3] ? Number(m[3]) : null }
+}
+
+function parseClipboardText(text: string): string[][] {
+  const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+  while (rows.length && rows[rows.length - 1] === '') rows.pop()
+  return rows.map(r => r.split('\t'))
+}
+
 export function SheetTable({
-  sheetId, columns, conditions, readOnly,
+  sheetId, columns, conditions, readOnly, mode = 'sheet', pageId,
 }: {
   sheetId: number
   columns: Col[]
   conditions: any[]
   readOnly: boolean
+  mode?: 'sheet' | 'page'
+  pageId?: number
 }) {
+  const isPage = mode === 'page'
   const [cols, setCols] = useState<Col[]>(columns)
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(false)
@@ -39,7 +54,14 @@ export function SheetTable({
   const [allSelected, setAllSelected] = useState(false)
   const [history, setHistory] = useState<any[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const boxRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  // 表头/列接口：页面模式走 /api/pages/[pageId]；sheet 模式走 /api/sheets/[sheetId]
+  const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
+  // 列增删接口：都基于真实 sheetId
+  const columnsApi = `/api/sheets/${sheetId}/columns`
 
   async function loadAll() {
     setLoading(true)
@@ -62,7 +84,7 @@ export function SheetTable({
     const onClick = (e: MouseEvent) => {
       const t = e.target as HTMLElement
       if (!t.closest('.sheet-filter-panel')) setOpenCol(null)
-      if (!t.closest('th')) setSelectedCol(null)
+      if (!t.closest('th') && !t.closest('.toolbar')) setSelectedCol(null)
     }
     document.addEventListener('mousedown', onClick)
     return () => {
@@ -179,7 +201,7 @@ export function SheetTable({
     const label = prompt('新列名')
     if (!label) return
     const idx = cols.findIndex(c => c.key === selectedCol) + 1
-    const res = await fetch(`/api/sheets/${sheetId}/columns`, {
+    const res = await fetch(columnsApi, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label, index: idx }),
@@ -187,17 +209,34 @@ export function SheetTable({
     if (res.ok) {
       const d = await res.json()
       setCols(d.columns)
+      // 页面模式同步 page.columns
+      if (isPage && pageId) {
+        await fetch(`/api/pages/${pageId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ columns: d.columns }),
+        })
+      }
     }
   }
 
   async function deleteColumn() {
     if (readOnly || !selectedCol) return
     if (!confirm('删除选中列？')) return
-    const res = await fetch(`/api/sheets/${sheetId}/columns?key=${encodeURIComponent(selectedCol)}`, { method: 'DELETE' })
+    const res = await fetch(`${columnsApi}?key=${encodeURIComponent(selectedCol)}`, { method: 'DELETE' })
     if (res.ok) {
       const d = await res.json()
       setCols(d.columns)
       setSelectedCol(null)
+      if (isPage && pageId) {
+        await fetch(`/api/pages/${pageId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ columns: d.columns }),
+        })
+      }
+    } else {
+      alert('删除列失败')
     }
   }
 
@@ -280,24 +319,23 @@ export function SheetTable({
     !searchFilter || v.includes(searchFilter)
   )
 
-  function groupDates(rowsIn: Row[], key: string) {
-    const map: Record<string, Record<string, Record<string, number>>> = {}
-    rowsIn.forEach(r => {
-      const v = String(r.data[key] ?? '')
-      const m = v.match(/^(\d{4})\/(\d{2})\/(\d{2})/)
-      if (!m) return
-      const y = m[1], mo = m[2], d = m[3]
-      map[y] = map[y] || {}
-      map[y][mo] = map[y][mo] || {}
-      map[y][mo][d] = (map[y][mo][d] || 0) + 1
+  const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
+
+  const dateGroups = useMemo(() => {
+    if (!openCol) return {}
+    const map: Record<number, Record<number, Record<number, number>>> = {}
+    rows.forEach(r => {
+      const p = parseDate(String(r.data[openCol] ?? ''))
+      if (!p) return
+      map[p.y] = map[p.y] || {}
+      map[p.y][p.mo] = map[p.y][p.mo] || {}
+      const dKey = p.d ?? 0
+      map[p.y][p.mo][dKey] = (map[p.y][p.mo][dKey] || 0) + 1
     })
     return map
-  }
+  }, [rows, openCol])
 
-  const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
-  const dateGroups = openCol && isDateCol(cols.find(c => c.key === openCol) || { key: '', label: '' })
-    ? groupDates(rows, openCol)
-    : {}
+  const dateYears = useMemo(() => Object.keys(dateGroups).map(Number).sort((a, b) => a - b), [dateGroups])
 
   function setDateFilterSet(key: string, vals: string[], checked: boolean) {
     setFilters(f => {
@@ -307,9 +345,111 @@ export function SheetTable({
     })
   }
 
+  function toggleExpand(key: string) {
+    setExpanded(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  async function handlePaste(e: React.ClipboardEvent) {
+    if (readOnly) return
+    const text = e.clipboardData.getData('text/plain')
+    if (!text) return
+    const matrix = parseClipboardText(text)
+    if (!matrix.length) return
+    e.preventDefault()
+
+    const startRowIdx = selectedRow != null
+      ? displayed.findIndex(r => r.id === selectedRow)
+      : 0
+    const startColIdx = selectedCol != null
+      ? cols.findIndex(c => c.key === selectedCol)
+      : 0
+    const rowStart = startRowIdx < 0 ? 0 : startRowIdx
+    const colStart = startColIdx < 0 ? 0 : startColIdx
+
+    const isFullPaste = rowStart === 0 && colStart === 0
+    if (isFullPaste) {
+      await fetch('/api/rows/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId }),
+      })
+    }
+
+    const payload: any[] = []
+    for (let i = 0; i < matrix.length; i++) {
+      const targetRow = isFullPaste ? null : displayed[rowStart + i]
+      const data: Record<string, any> = { ...(targetRow?.data || {}) }
+      for (let j = 0; j < matrix[i].length; j++) {
+        const col = cols[colStart + j]
+        if (!col) continue
+        data[col.key] = matrix[i][j]
+      }
+      payload.push({ id: targetRow?.id ?? null, data })
+    }
+
+    const res = await fetch('/api/rows/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId, rows: payload }),
+    })
+    if (!res.ok) alert('粘贴失败：' + (await res.text()))
+    await loadAll()
+  }
+
+  function handleCopy(e: React.ClipboardEvent) {
+    if (selectedRow == null || selectedCol == null) return
+    const row = rows.find(r => r.id === selectedRow)
+    if (!row) return
+    const val = row.data[selectedCol] ?? ''
+    e.clipboardData.setData('text/plain', String(val))
+    e.preventDefault()
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent) {
+    if (readOnly) return
+    const tag = (e.target as HTMLElement)?.tagName
+    const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+
+    if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput) {
+      if (selectedRow != null) {
+        const r = rows.find(x => x.id === selectedRow)
+        if (r) {
+          e.preventDefault()
+          clearRow(r)
+        }
+      }
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !isInput) {
+      if (selectedRow != null && selectedCol != null) {
+        const row = rows.find(r => r.id === selectedRow)
+        if (row) {
+          navigator.clipboard.writeText(String(row.data[selectedCol] ?? ''))
+          e.preventDefault()
+        }
+      }
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && !isInput) {
+      rootRef.current?.focus()
+    }
+  }
+
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-2 flex-wrap text-sm">
+    <div
+      ref={rootRef}
+      className="space-y-2"
+      onPaste={handlePaste}
+      onCopy={handleCopy}
+      onKeyDown={handleKeyDown}
+      tabIndex={-1}
+    >
+      <div className="toolbar flex items-center gap-2 flex-wrap text-sm">
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="查找…" className="border rounded px-2 py-1" />
         <label className="flex items-center gap-1">
           <input type="checkbox" checked={showYear} onChange={e => setShowYear(e.target.checked)} />
@@ -386,13 +526,14 @@ export function SheetTable({
                             const next = cols.map(x => x.key === c.key ? { ...x, label: e.target.value } : x)
                             setCols(next)
                           }}
-                          onBlur={() => {
+                          onBlur={async () => {
                             setEditingCol(null)
-                            fetch(`/api/sheets/${sheetId}`, {
+                            const res = await fetch(colsApi, {
                               method: 'PATCH',
                               headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({ columns: cols }),
                             })
+                            if (!res.ok) alert('保存表头失败')
                           }}
                           className="bg-white border rounded px-1 text-sm w-24 resize-none"
                         />
@@ -425,30 +566,40 @@ export function SheetTable({
                             </div>
                             {isDateCol(c) ? (
                               <div className="max-h-48 overflow-auto">
-                                {Object.entries(dateGroups).map(([y, months]) => {
+                                {dateYears.map(y => {
+                                  const months = dateGroups[y]
                                   const yearVals = Object.entries(months).flatMap(([mo, days]) =>
-                                    Object.keys(days).map(d => `${y}/${mo}/${d}`)
+                                    Object.keys(days).map(d => `${y}/${String(Number(mo)).padStart(2, '0')}/${String(Number(d)).padStart(2, '0')}`)
                                   )
+                                  const yKey = `y-${y}`
                                   return (
                                     <div key={y}>
-                                      <label className="flex items-center gap-1 text-xs">
+                                      <div className="flex items-center gap-1 text-xs">
+                                        <button type="button" onClick={() => toggleExpand(yKey)} className="w-4">
+                                          {expanded.has(yKey) ? '▾' : '▸'}
+                                        </button>
                                         <input type="checkbox" onChange={e => setDateFilterSet(c.key, yearVals, e.target.checked)} />
-                                        {y}年
-                                      </label>
-                                      {Object.entries(months).map(([mo, days]) => {
-                                        const monthVals = Object.keys(days).map(d => `${y}/${mo}/${d}`)
+                                        <span>{y}年 ({yearVals.length})</span>
+                                      </div>
+                                      {expanded.has(yKey) && Object.keys(months).map(Number).sort((a, b) => a - b).map(mo => {
+                                        const days = months[mo]
+                                        const monthVals = Object.keys(days).map(d => `${y}/${String(mo).padStart(2, '0')}/${String(Number(d)).padStart(2, '0')}`)
+                                        const mKey = `m-${y}-${mo}`
                                         return (
-                                          <div key={mo} className="ml-3">
-                                            <label className="flex items-center gap-1 text-xs">
+                                          <div key={mo} className="ml-4">
+                                            <div className="flex items-center gap-1 text-xs">
+                                              <button type="button" onClick={() => toggleExpand(mKey)} className="w-4">
+                                                {expanded.has(mKey) ? '▾' : '▸'}
+                                              </button>
                                               <input type="checkbox" onChange={e => setDateFilterSet(c.key, monthVals, e.target.checked)} />
-                                              {Number(mo)}月 ({Object.values(days).reduce((a, b) => a + b, 0)})
-                                            </label>
-                                            {Object.entries(days).map(([d, cnt]) => {
-                                              const val = `${y}/${mo}/${d}`
+                                              <span>{mo}月 ({monthVals.length})</span>
+                                            </div>
+                                            {expanded.has(mKey) && Object.keys(days).map(Number).sort((a, b) => a - b).map(d => {
+                                              const val = `${y}/${String(mo).padStart(2, '0')}/${String(d).padStart(2, '0')}`
                                               return (
-                                                <label key={d} className="flex items-center gap-1 text-xs ml-3">
+                                                <label key={d} className="flex items-center gap-1 text-xs ml-4">
                                                   <input type="checkbox" checked={(filters[c.key] || new Set()).has(val)} onChange={e => setDateFilterSet(c.key, [val], e.target.checked)} />
-                                                  {Number(d)}日 ({cnt})
+                                                  {d}日 ({days[d]})
                                                 </label>
                                               )
                                             })}
@@ -529,6 +680,13 @@ export function SheetTable({
                           disabled={readOnly}
                           value={displayValue(c.key, r.data[c.key])}
                           onChange={e => saveCell(r, c.key, e.target.value)}
+                          onFocus={() => { setSelectedRow(r.id); setSelectedCol(c.key) }}
+                          onKeyDown={e => {
+                            if (e.key === 'Delete' && !e.ctrlKey && !e.metaKey) {
+                              e.preventDefault()
+                              saveCell(r, c.key, '')
+                            }
+                          }}
                           className="w-full bg-transparent outline-none"
                         />
                       )}

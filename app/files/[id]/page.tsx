@@ -68,12 +68,6 @@ export default function FileDetailPage() {
   const sheet = file.sheets.find((s: any) => s.id === sheetId)
   const page = pages.find((p) => p.id === activePage)
 
-  const defaultPageColumns = [
-    { key: 'col0', label: 'A', width: 140 },
-    { key: 'col1', label: 'B', width: 140 },
-    { key: 'col2', label: 'C', width: 140 },
-  ]
-
   return (
     <div className="p-4 space-y-3">
       <div className="flex items-center justify-between">
@@ -127,13 +121,15 @@ export default function FileDetailPage() {
         />
       )}
 
-      {page && (
+      {page && page.sheetId && (
         <div className="space-y-2">
           <div className="text-sm text-gray-500">页面：{page.name}</div>
           <SheetTable
             key={`page-${page.id}`}
-            sheetId={page.id}
-            columns={(page.columns as any) || defaultPageColumns}
+            sheetId={page.sheetId}
+            pageId={page.id}
+            mode="page"
+            columns={(page.columns as any) || (sheet?.columns as any) || []}
             conditions={page.conditions || []}
             readOnly={false}
           />
