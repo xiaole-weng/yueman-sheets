@@ -165,16 +165,11 @@ export function SheetTable({
   async function clearAllRows() {
     if (readOnly) return
     if (!confirm('清除所有数据行内容？表头保留')) return
-    await Promise.all(rows.map(r => {
-      if (r._blank) return Promise.resolve()
-      const empty: Record<string, any> = {}
-      cols.forEach(c => { empty[c.key] = '' })
-      return fetch(`/api/rows/${r.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data: empty, version: r.version }),
-      })
-    }))
+    await fetch('/api/rows/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId }),
+    })
     await loadAll()
   }
 
@@ -244,8 +239,10 @@ export function SheetTable({
     await saveCell(row, '__styles', styles)
   }
 
-  async function openHistory(rowId: number) {
-    const res = await fetch(`/api/history?table=ExcelRow&recordId=${rowId}`)
+  async function openHistory(rowId?: number) {
+    const rid = rowId ?? selectedRow
+    if (!rid) return alert('请先选中一行')
+    const res = await fetch(`/api/history?table=ExcelRow&recordId=${rid}`)
     if (res.ok) {
       setHistory((await res.json()).list || [])
       setHistoryOpen(true)
@@ -298,10 +295,17 @@ export function SheetTable({
   }
 
   const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
-
   const dateGroups = openCol && isDateCol(cols.find(c => c.key === openCol) || { key: '', label: '' })
     ? groupDates(rows, openCol)
     : {}
+
+  function setDateFilterSet(key: string, vals: string[], checked: boolean) {
+    setFilters(f => {
+      const set = new Set(f[key] || [])
+      vals.forEach(v => checked ? set.add(v) : set.delete(v))
+      return { ...f, [key]: set }
+    })
+  }
 
   return (
     <div className="space-y-2">
@@ -315,16 +319,12 @@ export function SheetTable({
         {!readOnly && <button onClick={addRow} className="border rounded px-2 py-1">+ 新增行</button>}
         {!readOnly && <button onClick={addColumn} className="border rounded px-2 py-1">+ 插入列</button>}
         {!readOnly && selectedCol && <button onClick={deleteColumn} className="border rounded px-2 py-1">删除选中列</button>}
-        {selectedRow != null && (
-          <>
-            <button onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border rounded px-2 py-1">清除本行</button>
-            <button onClick={() => openHistory(selectedRow)} className="border rounded px-2 py-1">历史</button>
-            <button onClick={() => openHistory(selectedRow)} className="border rounded px-2 py-1">撤销</button>
-            <button onClick={() => openHistory(selectedRow)} className="border rounded px-2 py-1">恢复</button>
-            <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
-            <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
-          </>
-        )}
+        <button disabled={selectedRow == null} onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border rounded px-2 py-1 disabled:opacity-40">清除本行</button>
+        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">历史</button>
+        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">撤销</button>
+        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">恢复</button>
+        <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
+        <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
         {allSelected && <button onClick={clearAllRows} className="border rounded px-2 py-1">清除全表内容</button>}
         <span className="text-gray-500">共 {displayed.length} 行</span>
         {loading && <span className="text-blue-600">加载中…</span>}
@@ -373,13 +373,14 @@ export function SheetTable({
                 {cols.map(c => (
                   <th
                     key={c.key}
-                    className={`p-2 border text-left relative ${selectedCol === c.key ? 'bg-blue-100' : ''}`}
+                    className={`p-2 border text-left relative align-top ${selectedCol === c.key ? 'bg-blue-100' : ''}`}
                     onClick={() => { setSelectedCol(c.key); calcSummary(c) }}
                   >
-                    <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-start justify-between gap-1">
                       {editingCol === c.key ? (
-                        <input
+                        <textarea
                           autoFocus
+                          rows={2}
                           value={c.label}
                           onChange={e => {
                             const next = cols.map(x => x.key === c.key ? { ...x, label: e.target.value } : x)
@@ -393,12 +394,12 @@ export function SheetTable({
                               body: JSON.stringify({ columns: cols }),
                             })
                           }}
-                          className="bg-white border rounded px-1 text-sm w-20"
+                          className="bg-white border rounded px-1 text-sm w-24 resize-none"
                         />
                       ) : (
                         <span
                           onDoubleClick={e => { e.stopPropagation(); setEditingCol(c.key) }}
-                          className="truncate"
+                          className="whitespace-normal break-words leading-tight"
                         >{c.label}</span>
                       )}
                       <button
@@ -424,51 +425,39 @@ export function SheetTable({
                             </div>
                             {isDateCol(c) ? (
                               <div className="max-h-48 overflow-auto">
-                                {Object.entries(dateGroups).map(([y, months]) => (
-                                  <div key={y}>
-                                    <label className="flex items-center gap-1 text-xs">
-                                      <input type="checkbox" onChange={e => {
-                                        const vals = Object.values(months).flatMap(d => Object.keys(d)).flatMap(() => [])
-                                        setFilters(f => {
-                                          const set = new Set(f[c.key] || [])
-                                          Object.values(months).forEach(days => Object.keys(days).forEach(d => {
-                                            const prefix = `${y}-${Object.keys(months)[0]}-${d}`
-                                          }))
-                                          return { ...f, [c.key]: set }
-                                        })
-                                      }} />
-                                      {y}年
-                                    </label>
-                                    {Object.entries(months).map(([mo, days]) => (
-                                      <div key={mo} className="ml-3">
-                                        <label className="flex items-center gap-1 text-xs">
-                                          <input type="checkbox" onChange={e => {
-                                            setFilters(f => {
-                                              const set = new Set(f[c.key] || [])
-                                              const vals = displayed.map(r => String(r.data[c.key] ?? '')).filter(v => v.startsWith(`${y}-${mo}`))
-                                              if (e.target.checked) vals.forEach(v => set.add(v)); else vals.forEach(v => set.delete(v))
-                                              return { ...f, [c.key]: set }
-                                            })
-                                          }} />
-                                          {Number(mo)}月 ({Object.values(days).reduce((a, b) => a + b, 0)})
-                                        </label>
-                                        {Object.entries(days).map(([d, cnt]) => (
-                                          <label key={d} className="flex items-center gap-1 text-xs ml-3">
-                                            <input type="checkbox" onChange={e => {
-                                              setFilters(f => {
-                                                const set = new Set(f[c.key] || [])
-                                                const val = `${y}-${mo}-${d}`
-                                                if (e.target.checked) set.add(val); else set.delete(val)
-                                                return { ...f, [c.key]: set }
-                                              })
-                                            }} />
-                                            {Number(d)}日 ({cnt})
-                                          </label>
-                                        ))}
-                                      </div>
-                                    ))}
-                                  </div>
-                                ))}
+                                {Object.entries(dateGroups).map(([y, months]) => {
+                                  const yearVals = Object.entries(months).flatMap(([mo, days]) =>
+                                    Object.keys(days).map(d => `${y}/${mo}/${d}`)
+                                  )
+                                  return (
+                                    <div key={y}>
+                                      <label className="flex items-center gap-1 text-xs">
+                                        <input type="checkbox" onChange={e => setDateFilterSet(c.key, yearVals, e.target.checked)} />
+                                        {y}年
+                                      </label>
+                                      {Object.entries(months).map(([mo, days]) => {
+                                        const monthVals = Object.keys(days).map(d => `${y}/${mo}/${d}`)
+                                        return (
+                                          <div key={mo} className="ml-3">
+                                            <label className="flex items-center gap-1 text-xs">
+                                              <input type="checkbox" onChange={e => setDateFilterSet(c.key, monthVals, e.target.checked)} />
+                                              {Number(mo)}月 ({Object.values(days).reduce((a, b) => a + b, 0)})
+                                            </label>
+                                            {Object.entries(days).map(([d, cnt]) => {
+                                              const val = `${y}/${mo}/${d}`
+                                              return (
+                                                <label key={d} className="flex items-center gap-1 text-xs ml-3">
+                                                  <input type="checkbox" checked={(filters[c.key] || new Set()).has(val)} onChange={e => setDateFilterSet(c.key, [val], e.target.checked)} />
+                                                  {Number(d)}日 ({cnt})
+                                                </label>
+                                              )
+                                            })}
+                                          </div>
+                                        )
+                                      })}
+                                    </div>
+                                  )
+                                })}
                               </div>
                             ) : (
                               <div className="max-h-48 overflow-auto">

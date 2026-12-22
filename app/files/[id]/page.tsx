@@ -26,11 +26,7 @@ export default function FileDetailPage() {
 
   async function loadPages() {
     const res = await fetch('/api/pages')
-    if (res.ok) {
-      const data = await res.json()
-      setPages(data.pages || [])
-      if (data.pages?.length && activePage == null) setActivePage(data.pages[0].id)
-    }
+    if (res.ok) setPages((await res.json()).pages || [])
   }
 
   useEffect(() => {
@@ -50,11 +46,25 @@ export default function FileDetailPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
     })
-    if (res.ok) loadPages()
+    if (res.ok) {
+      const d = await res.json()
+      setPages(ps => [...ps, d.page])
+      setActivePage(d.page.id)
+    }
+  }
+
+  async function deletePage(pageId: number, pageName: string) {
+    if (!confirm(`确定删除页面「${pageName}」？`)) return
+    const res = await fetch(`/api/pages/${pageId}`, { method: 'DELETE' })
+    if (res.ok) {
+      setPages(ps => ps.filter(p => p.id !== pageId))
+      if (activePage === pageId) setActivePage(null)
+    } else {
+      alert('删除失败')
+    }
   }
 
   if (!file) return <div className="p-6">加载中…</div>
-
   const sheet = file.sheets.find((s: any) => s.id === sheetId)
 
   return (
@@ -72,28 +82,34 @@ export default function FileDetailPage() {
         {file.sheets.map((s: any) => (
           <button
             key={s.id}
-            onClick={() => setSheetId(s.id)}
+            onClick={() => { setSheetId(s.id); setActivePage(null) }}
             className={`px-3 py-1 rounded text-sm border ${s.id === sheetId ? 'bg-blue-600 text-white' : 'bg-white'}`}
           >
             {s.name}
           </button>
         ))}
-        <button onClick={addPage} className="px-3 py-1 rounded text-sm border bg-white">+ 新增页面</button>
-      </div>
-
-      {pages.length > 0 && (
-        <div className="flex gap-1 flex-wrap">
-          {pages.map(p => (
+        {pages.map(p => (
+          <span key={p.id} className="inline-flex items-center">
             <button
-              key={p.id}
-              onClick={() => setActivePage(p.id)}
-              className={`px-3 py-1 rounded text-sm border ${p.id === activePage ? 'bg-green-600 text-white' : 'bg-white'}`}
+              onClick={() => { setActivePage(p.id); setSheetId(null) }}
+              className={`px-3 py-1 rounded-l text-sm border ${p.id === activePage ? 'bg-green-600 text-white' : 'bg-white'}`}
             >
               {p.name}
             </button>
-          ))}
-        </div>
-      )}
+            <button
+              onClick={() => deletePage(p.id, p.name)}
+              title="删除页面"
+              className={`px-2 py-1 rounded-r text-sm border border-l-0 ${
+                p.id === activePage ? 'bg-green-600 text-white' : 'bg-white text-red-600'
+              } hover:bg-red-50`}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        {/* 新增页面按钮：排在所有页面（含“小米”）之后，同一行 */}
+        <button onClick={addPage} className="px-3 py-1 rounded text-sm border bg-white">+ 新增页面</button>
+      </div>
 
       {sheet && (
         <SheetTable
@@ -103,6 +119,12 @@ export default function FileDetailPage() {
           conditions={sheet.conditions || []}
           readOnly={false}
         />
+      )}
+
+      {activePage != null && (
+        <div className="border rounded p-4 bg-white">
+          <div className="text-sm text-gray-500 mb-2">页面：{pages.find(p => p.id === activePage)?.name}</div>
+        </div>
       )}
     </div>
   )
