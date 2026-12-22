@@ -8,9 +8,11 @@ export default function FileDetailPage() {
   const id = Number(params.id)
   const [file, setFile] = useState<any>(null)
   const [sheetId, setSheetId] = useState<number | null>(null)
+  const [pages, setPages] = useState<any[]>([])
+  const [activePage, setActivePage] = useState<number | null>(null)
   const initialized = useRef(false)
 
-  async function load() {
+  async function loadFile() {
     const res = await fetch(`/api/files/${id}`)
     if (res.ok) {
       const data = await res.json()
@@ -22,13 +24,34 @@ export default function FileDetailPage() {
     }
   }
 
+  async function loadPages() {
+    const res = await fetch('/api/pages')
+    if (res.ok) {
+      const data = await res.json()
+      setPages(data.pages || [])
+      if (data.pages?.length && activePage == null) setActivePage(data.pages[0].id)
+    }
+  }
+
   useEffect(() => {
-    load()
+    loadFile()
+    loadPages()
     const timer = setInterval(() => {
-      if (!file || file.parseStatus === 'parsing') load()
+      if (!file || file.parseStatus === 'parsing') loadFile()
     }, 2000)
     return () => clearInterval(timer)
   }, [id, file?.parseStatus])
+
+  async function addPage() {
+    const name = prompt('页面名称')
+    if (!name) return
+    const res = await fetch('/api/pages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    })
+    if (res.ok) loadPages()
+  }
 
   if (!file) return <div className="p-6">加载中…</div>
 
@@ -45,7 +68,7 @@ export default function FileDetailPage() {
       {file.parseStatus === 'done' && <div className="text-sm text-green-600">解析完成</div>}
       {file.parseStatus === 'error' && <div className="text-sm text-red-600">解析失败：{file.parseError}</div>}
 
-      <div className="flex gap-1 flex-wrap">
+      <div className="flex gap-1 flex-wrap items-center">
         {file.sheets.map((s: any) => (
           <button
             key={s.id}
@@ -55,7 +78,22 @@ export default function FileDetailPage() {
             {s.name}
           </button>
         ))}
+        <button onClick={addPage} className="px-3 py-1 rounded text-sm border bg-white">+ 新增页面</button>
       </div>
+
+      {pages.length > 0 && (
+        <div className="flex gap-1 flex-wrap">
+          {pages.map(p => (
+            <button
+              key={p.id}
+              onClick={() => setActivePage(p.id)}
+              className={`px-3 py-1 rounded text-sm border ${p.id === activePage ? 'bg-green-600 text-white' : 'bg-white'}`}
+            >
+              {p.name}
+            </button>
+          ))}
+        </div>
+      )}
 
       {sheet && (
         <SheetTable

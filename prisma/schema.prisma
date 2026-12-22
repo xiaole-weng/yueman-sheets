@@ -77,3 +77,12 @@ model ShareItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+model SheetPage {
+  id        Int      @id @default(autoincrement())
+  ownerId   Int?
+  name      String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
