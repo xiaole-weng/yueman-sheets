@@ -32,11 +32,7 @@ function excelDateToStr(n: number): string {
   return d.toISOString().slice(0, 10)
 }
 
-function isDateLabel(label: string) {
-  return /日期|时间|出生|下款|结束|收款/.test(label)
-}
-
-function cellToValue(v: any, label = '', isDateCol = false): any {
+function cellToValue(v: any, isDateCol = false): any {
   if (v == null) return ''
   if (typeof v === 'number') {
     if (isDateCol && v > 20000 && v < 80000) return excelDateToStr(v)
@@ -45,7 +41,7 @@ function cellToValue(v: any, label = '', isDateCol = false): any {
   if (typeof v === 'string' || typeof v === 'boolean') return v
   if (v instanceof Date) return v.toISOString().slice(0, 10)
   if (typeof v === 'object') {
-    if ('result' in v) return cellToValue(v.result, label, isDateCol)
+    if ('result' in v) return cellToValue(v.result, isDateCol)
     if ('text' in v) return v.text
     if ('richText' in v && Array.isArray(v.richText)) {
       return v.richText.map((t: any) => t.text || '').join('')
@@ -136,6 +132,7 @@ async function parseFile(id: number) {
       let buffer: any[] = []
       let statusKeyDetected: string | null = null
       let statusDetected = false
+      let dateKeys: Record<string, boolean> = {}
 
       const sheet = await prisma.excelSheet.create({
         data: {
@@ -159,24 +156,33 @@ async function parseFile(id: number) {
       }
 
       for await (const row of worksheet as any) {
-        const obj: Record<string, any> = {}
+        const raw: Record<string, any> = {}
         let maxCol = 0
         row.eachCell({ includeEmpty: true }, (cell: any, colNumber: number) => {
           maxCol = Math.max(maxCol, colNumber)
-          const key = `col_${colNumber - 1}`
-          const label = rowIndex === 0 ? '' : ''
-          obj[key] = cellToValue(cell.value, label, false)
+          raw[`col_${colNumber - 1}`] = cell.value
         })
 
         if (rowIndex === 0) {
+          const obj: Record<string, any> = {}
+          for (let c = 0; c < Math.max(maxCol, Object.keys(raw).length); c++) {
+            const key = `col_${c}`
+            obj[key] = cellToValue(raw[key], false)
+          }
           columns = []
           for (let c = 0; c < Math.max(maxCol, Object.keys(obj).length); c++) {
             const key = `col_${c}`
             const label = String(obj[key] ?? '').trim() || `列${c + 1}`
             columns.push({ key, label })
+            dateKeys[key] = /日期|时间|出生|下款|结束|收款/.test(label)
           }
           await prisma.excelSheet.update({ where: { id: sheet.id }, data: { columns } })
         } else {
+          const obj: Record<string, any> = {}
+          Object.keys(raw).forEach(k => {
+            obj[k] = cellToValue(raw[k], !!dateKeys[k])
+          })
+
           if (!statusDetected) {
             const counts: Record<string, number> = {}
             Object.keys(obj).forEach(k => {
