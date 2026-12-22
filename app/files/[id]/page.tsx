@@ -69,9 +69,9 @@ export default function FileDetailPage() {
   const page = pages.find((p) => p.id === activePage)
 
   const defaultPageColumns = [
-    { key: 'col0', title: 'A', width: 140 },
-    { key: 'col1', title: 'B', width: 140 },
-    { key: 'col2', title: 'C', width: 140 },
+    { key: 'col0', label: 'A', width: 140 },
+    { key: 'col1', label: 'B', width: 140 },
+    { key: 'col2', label: 'C', width: 140 },
   ]
 
   return (
@@ -133,8 +133,6 @@ export default function FileDetailPage() {
           <SheetTable
             key={`page-${page.id}`}
             sheetId={page.id}
-            pageId={page.id}
-            mode="page"
             columns={(page.columns as any) || defaultPageColumns}
             conditions={page.conditions || []}
             readOnly={false}
