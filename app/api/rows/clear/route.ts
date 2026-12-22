@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
   if (sheetId != null) {
     const sheet = await prisma.excelSheet.findUnique({
       where: { id: sheetId },
-      include: { file: true }, // 通过 file 拿 ownerId
+      include: { file: true },
     })
     if (!sheet) return Response.json({ error: '工作表不存在' }, { status: 404 })
 
@@ -27,7 +27,6 @@ export async function POST(req: NextRequest) {
       return Response.json({ error: '无权限' }, { status: 403 })
     }
 
-    // 清空前把现有行写入历史，便于误清后查回/恢复
     const before = await prisma.excelRow.findMany({
       where: { sheetId },
       select: { id: true, rowIndex: true, data: true },
@@ -49,7 +48,6 @@ export async function POST(req: NextRequest) {
     return Response.json({ ok: true, deleted: result.count })
   }
 
-  // 按 rowIds 批量删除：先查出所属 sheet，再校验权限
   const rows = await prisma.excelRow.findMany({
     where: { id: { in: rowIds } },
     select: { id: true, sheetId: true },
@@ -67,24 +65,6 @@ export async function POST(req: NextRequest) {
     }
   }
 
-    // 清空前把现有行写入历史，便于误清后查回/恢复
-    const before = await prisma.excelRow.findMany({
-      where: { sheetId },
-      select: { id: true, rowIndex: true, data: true },
-      orderBy: { rowIndex: 'asc' },
-    })
-    if (before.length > 0) {
-      await prisma.recordHistory.create({
-        data: {
-          tableName: 'ExcelSheet',
-          recordId: sheetId,
-          snapshot: { clearedRows: before } as any,
-          changedBy: user.id,
-          reason: 'clear-all',
-        },
-      })
-    }
-
-    const result = await prisma.excelRow.deleteMany({ where: { sheetId } })
-    return Response.json({ ok: true, deleted: result.count })
+  const result = await prisma.excelRow.deleteMany({ where: { id: { in: rowIds } } })
+  return Response.json({ ok: true, deleted: result.count })
 }

@@ -19,6 +19,8 @@ const COLOR_PALETTE = [
 
 const rowsCache = new Map<number, Row[]>()
 const filterCache = new Map<number, FilterState>()
+const undoCache = new Map<number, UndoItem[]>()
+const redoCache = new Map<number, UndoItem[]>()
 
 function normalizeCols(input: any[]): Col[] {
   return (input || []).map((c: any) => ({
@@ -61,10 +63,10 @@ export function SheetTable({
   const [cols, setCols] = useState<Col[]>(() => normalizeCols(columns))
   const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
   const [loading, setLoading] = useState(false)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => filterCache.get(sheetId)?.query || '')
   const [showYear, setShowYear] = useState(false)
-  const [filters, setFilters] = useState<Record<string, Set<string>>>({})
-  const [colorFilter, setColorFilter] = useState<'none' | 'green' | 'red' | null>(null)
+  const [filters, setFilters] = useState<Record<string, Set<string>>>(() => filterCache.get(sheetId)?.filters || {})
+  const [colorFilter, setColorFilter] = useState<'none' | 'green' | 'red' | null>(() => filterCache.get(sheetId)?.colorFilter || null)
   const [openCol, setOpenCol] = useState<string | null>(null)
   const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [searchFilter, setSearchFilter] = useState('')
@@ -81,8 +83,10 @@ export function SheetTable({
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const boxRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
-  const undoStackRef = useRef<UndoItem[]>([])
-  const redoStackRef = useRef<UndoItem[]>([])
+  const undoStackRef = useRef<UndoItem[]>(undoCache.get(sheetId) || [])
+  const redoStackRef = useRef<UndoItem[]>(redoCache.get(sheetId) || [])
+  const sheetIdRef = useRef(sheetId)
+  sheetIdRef.current = sheetId
 
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
   const columnsApi = `/api/sheets/${sheetId}/columns`
@@ -91,21 +95,14 @@ export function SheetTable({
     setCols(normalizeCols(columns))
   }, [columns])
 
-  // 切换 sheet 时恢复该 sheet 的筛选状态
   useEffect(() => {
-    const f = filterCache.get(sheetId)
-    if (f) {
-      setQuery(f.query)
-      setFilters(f.filters)
-      setColorFilter(f.colorFilter)
-    } else {
-      setQuery('')
-      setFilters({})
-      setColorFilter(null)
-    }
+    setQuery(filterCache.get(sheetId)?.query || '')
+    setFilters(filterCache.get(sheetId)?.filters || {})
+    setColorFilter(filterCache.get(sheetId)?.colorFilter || null)
+    undoStackRef.current = undoCache.get(sheetId) || []
+    redoStackRef.current = redoCache.get(sheetId) || []
   }, [sheetId])
 
-  // 保存筛选状态到缓存
   useEffect(() => {
     filterCache.set(sheetId, { query, filters, colorFilter })
   }, [sheetId, query, filters, colorFilter])
@@ -128,6 +125,40 @@ export function SheetTable({
     setRows(rowsCache.get(sheetId) || [])
     loadAll()
   }, [sheetId])
+
+  // 全局 copy / paste：解决焦点不在根 div 时 ctrl+c / ctrl+v 不触发
+  useEffect(() => {
+    function onGlobalCopy(e: ClipboardEvent) {
+      const sid = sheetIdRef.current
+      if (sid !== sheetId) return
+      const tag = (document.activeElement as HTMLElement)?.tagName
+      // 如果正在 input 里普通选中文本复制，交给浏览器
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      if (selectedRow == null) return
+      const row = rows.find(r => r.id === selectedRow)
+      if (!row) return
+      const text = selectedCol
+        ? String(row.data[selectedCol] ?? '')
+        : cols.map(c => String(row.data[c.key] ?? '')).join('\t')
+      e.clipboardData?.setData('text/plain', text)
+      e.preventDefault()
+    }
+    function onGlobalPaste(e: ClipboardEvent) {
+      const sid = sheetIdRef.current
+      if (sid !== sheetId) return
+      const tag = (document.activeElement as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      const target = e.target as HTMLElement
+      if (!rootRef.current?.contains(target) && target !== document.body) return
+      // 由根 div onPaste 处理
+    }
+    document.addEventListener('copy', onGlobalCopy)
+    document.addEventListener('paste', onGlobalPaste)
+    return () => {
+      document.removeEventListener('copy', onGlobalCopy)
+      document.removeEventListener('paste', onGlobalPaste)
+    }
+  }, [selectedRow, selectedCol, rows, cols, sheetId])
 
   useEffect(() => {
     const el = boxRef.current
@@ -152,15 +183,21 @@ export function SheetTable({
     rowsCache.set(sheetId, next)
   }
 
+  function pushUndo(item: UndoItem) {
+    undoStackRef.current.push(item)
+    if (undoStackRef.current.length > 100) undoStackRef.current.shift()
+    redoStackRef.current = []
+    undoCache.set(sheetId, undoStackRef.current)
+    redoCache.set(sheetId, redoStackRef.current)
+  }
+
   function saveCell(row: Row, key: string, value: any, recordUndo = true) {
     if (readOnly) return
     const prevData = { ...row.data }
     const next = { ...row, data: { ...row.data, [key]: value } }
     updateRows(rows.map(r => r.id === row.id ? next : r))
     if (recordUndo) {
-      undoStackRef.current.push({ rowId: row.id, prevData, nextData: { ...next.data } })
-      if (undoStackRef.current.length > 100) undoStackRef.current.shift()
-      redoStackRef.current = []
+      pushUndo({ rowId: row.id, prevData, nextData: { ...next.data } })
     }
     fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
@@ -177,6 +214,8 @@ export function SheetTable({
     const row = rows.find(r => r.id === item.rowId)
     if (!row) return alert('该行已不存在')
     redoStackRef.current.push(item)
+    undoCache.set(sheetId, undoStackRef.current)
+    redoCache.set(sheetId, redoStackRef.current)
     const next = { ...row, data: item.prevData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
     fetch(`/api/rows/${row.id}`, {
@@ -194,6 +233,8 @@ export function SheetTable({
     const row = rows.find(r => r.id === item.rowId)
     if (!row) return alert('该行已不存在')
     undoStackRef.current.push(item)
+    undoCache.set(sheetId, undoStackRef.current)
+    redoCache.set(sheetId, redoStackRef.current)
     const next = { ...row, data: item.nextData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
     fetch(`/api/rows/${row.id}`, {
@@ -376,7 +417,7 @@ export function SheetTable({
     const prevData = { ...row.data }
     const empty: Record<string, any> = {}
     cols.forEach(c => { empty[c.key] = '' })
-    undoStackRef.current.push({ rowId: row.id, prevData, nextData: empty })
+    pushUndo({ rowId: row.id, prevData, nextData: empty })
     updateRows(rows.map(r => r.id === row.id ? { ...r, data: empty } : r))
     await fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
@@ -398,23 +439,26 @@ export function SheetTable({
 
   async function openHistory(rowId?: number) {
     const rid = rowId ?? selectedRow
-    if (!rid) return alert('请先选中一行')
-    const res = await fetch(`/api/history?table=ExcelRow&recordId=${rid}&limit=50`)
-    if (res.ok) {
-      setHistory((await res.json()).list || [])
-      setHistoryOpen(true)
+    const queries: Promise<any>[] = []
+    if (rid && rid > 0) {
+      queries.push(fetch(`/api/history?table=ExcelRow&recordId=${rid}&limit=50`).then(r => r.json()))
     }
+    queries.push(fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=50`).then(r => r.json()))
+    const results = await Promise.all(queries)
+    const merged = results.flatMap(r => r.list || []).sort((a, b) => new Date(b.changedAt).getTime() - new Date(a.changedAt).getTime())
+    setHistory(merged)
+    setHistoryOpen(true)
   }
 
-  async function restoreHistory(rowId: number, historyId: number) {
+  async function restoreHistory(rowId: number, historyId: number, tableName = 'ExcelRow') {
     await fetch('/api/history/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tableName: 'ExcelRow', recordId: rowId, historyId }),
+      body: JSON.stringify({ tableName, recordId: rowId, historyId }),
     })
     setHistoryOpen(false)
     rowsCache.delete(sheetId)
-    loadAll()
+    await loadAll()
   }
 
   function startResize(key: string, e: React.MouseEvent) {
@@ -651,7 +695,7 @@ export function SheetTable({
         {!readOnly && <button onClick={addColumn} className="border rounded px-2 py-1">+ 插入列</button>}
         {!readOnly && selectedCol && <button onClick={deleteColumn} className="border rounded px-2 py-1">删除选中列</button>}
         <button disabled={selectedRow == null} onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border rounded px-2 py-1 disabled:opacity-40">清除本行</button>
-        <button disabled={selectedRow == null} onClick={() => openHistory()} className="border rounded px-2 py-1 disabled:opacity-40">历史</button>
+        <button onClick={() => openHistory()} className="border rounded px-2 py-1">历史</button>
         <button onClick={undo} className="border rounded px-2 py-1">撤销</button>
         <button onClick={redo} className="border rounded px-2 py-1">恢复</button>
         <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
@@ -674,8 +718,8 @@ export function SheetTable({
           <ul className="space-y-1 text-sm max-h-64 overflow-auto">
             {history.map(h => (
               <li key={h.id} className="flex justify-between">
-                <span>{new Date(h.changedAt).toLocaleString()} · {h.reason}</span>
-                <button onClick={() => restoreHistory(h.recordId, h.id)} className="text-blue-600">恢复</button>
+                <span>{new Date(h.changedAt).toLocaleString()} · {h.tableName} · {h.reason}</span>
+                <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="text-blue-600">恢复</button>
               </li>
             ))}
           </ul>

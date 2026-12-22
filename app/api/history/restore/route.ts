@@ -10,6 +10,22 @@ export async function POST(req: NextRequest) {
   const hist = await prisma.recordHistory.findUnique({ where: { id: Number(historyId) } })
   if (!hist) return Response.json({ error: '历史不存在' }, { status: 404 })
 
+  const snap: any = hist.snapshot
+
+  // 恢复 clear-all 整表清空
+  if (hist.reason === 'clear-all' && Array.isArray(snap?.clearedRows)) {
+    const sheetId = Number(hist.recordId)
+    await prisma.excelRow.deleteMany({ where: { sheetId } })
+    await prisma.excelRow.createMany({
+      data: snap.clearedRows.map((r: any) => ({
+        sheetId,
+        rowIndex: r.rowIndex ?? 0,
+        data: r.data ?? {},
+      })),
+    })
+    return Response.json({ ok: true, restored: snap.clearedRows.length })
+  }
+
   const modelMap: Record<string, any> = {
     ExcelRow: prisma.excelRow,
     ExcelSheet: prisma.excelSheet,
@@ -21,7 +37,6 @@ export async function POST(req: NextRequest) {
   const current = await model.findUnique({ where: { id: Number(recordId) } })
   if (!current) return Response.json({ error: '记录不存在' }, { status: 404 })
 
-  const snap: any = hist.snapshot
   const restoreData: any = snap?.data != null ? { data: snap.data } : {}
   if (Object.keys(restoreData).length === 0) {
     return Response.json({ error: '该历史快照没有可恢复的数据' }, { status: 400 })
