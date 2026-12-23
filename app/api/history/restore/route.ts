@@ -12,7 +12,6 @@ export async function POST(req: NextRequest) {
 
   const snap: any = hist.snapshot
 
-  // 恢复 clear-all 整表清空
   if (hist.reason === 'clear-all' && Array.isArray(snap?.clearedRows)) {
     const sheetId = Number(hist.recordId)
     await prisma.excelRow.deleteMany({ where: { sheetId } })
@@ -22,6 +21,15 @@ export async function POST(req: NextRequest) {
         rowIndex: r.rowIndex ?? 0,
         data: r.data ?? {},
       })),
+    })
+    await prisma.recordHistory.create({
+      data: {
+        tableName: 'ExcelSheet',
+        recordId: sheetId,
+        snapshot: { restoredFrom: hist.id } as any,
+        changedBy: user.id,
+        reason: 'restore-clear-all',
+      },
     })
     return Response.json({ ok: true, restored: snap.clearedRows.length })
   }

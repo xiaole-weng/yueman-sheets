@@ -6,7 +6,7 @@ export async function GET(req: NextRequest) {
   await requireUser()
   const table = req.nextUrl.searchParams.get('table') || 'ExcelRow'
   const recordId = Number(req.nextUrl.searchParams.get('recordId'))
-  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 50), 100)
+  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 200), 500)
 
   if (!Number.isFinite(recordId) || recordId <= 0) {
     return Response.json({ list: [] })
