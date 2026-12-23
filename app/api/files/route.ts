@@ -25,12 +25,11 @@ export async function POST(req: NextRequest) {
   const file = form.get('file') as File
   if (!file) return Response.json({ error: '未选择文件' }, { status: 400 })
 
-  let buf = Buffer.from(await file.arrayBuffer())
+  let buf: Buffer = Buffer.from(await file.arrayBuffer())
   let fileName = file.name
   const lower = file.name.toLowerCase()
   let isXlsx = lower.endsWith('.xlsx') || lower.endsWith('.xls')
 
-  // 如果上传 zip，自动找里面的第一个 xlsx/xls 解压作为主文件
   if (lower.endsWith('.zip')) {
     try {
       const zip = await JSZip.loadAsync(buf)
@@ -38,11 +37,11 @@ export async function POST(req: NextRequest) {
       if (candidates.length > 0) {
         const target = candidates[0]
         const innerBuf = await target.async('nodebuffer')
-        buf = innerBuf
+        buf = Buffer.from(innerBuf)
         fileName = target.name.split('/').pop() || target.name
         isXlsx = true
       }
-    } catch (e) {
+    } catch {
       return Response.json({ error: 'zip 解析失败' }, { status: 400 })
     }
   }
