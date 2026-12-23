@@ -2,27 +2,90 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 
-export default function Login() {
-  const [u, setU] = useState('')
-  const [p, setP] = useState('')
-  const r = useRouter()
+export default function LoginPage() {
+  const router = useRouter()
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
 
-  async function submit() {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: u, password: p }),
-    })
-    if (res.ok) r.push('/files')
-    else alert((await res.json()).error)
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    setError('')
+    if (!username.trim() || !password) {
+      setError('请输入账号和密码')
+      return
+    }
+    setLoading(true)
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.trim(), password }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(data.error || '账号或密码错误')
+        return
+      }
+      if (data.role === 'super_admin' || data.role === 'admin') {
+        router.push('/admin')
+      } else {
+        router.push('/files')
+      }
+      router.refresh()
+    } catch {
+      setError('网络错误，请重试')
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (
-    <div className="max-w-sm mx-auto mt-20 space-y-3">
-      <h1 className="text-xl font-bold">登录</h1>
-      <input className="border p-2 w-full" placeholder="账号" value={u} onChange={e => setU(e.target.value)} />
-      <input className="border p-2 w-full" placeholder="密码" type="password" value={p} onChange={e => setP(e.target.value)} />
-      <button className="bg-blue-600 text-white px-4 py-2 rounded" onClick={submit}>登录</button>
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-100 via-blue-50 to-indigo-100 p-4">
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-8">
+        <div className="text-center mb-8">
+          <div className="w-12 h-12 mx-auto mb-3 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xl font-bold">Y</div>
+          <div className="text-2xl font-bold text-slate-800">阅满表格</div>
+          <div className="text-sm text-slate-500 mt-1">登录后管理客户表格</div>
+        </div>
+
+        <form onSubmit={onSubmit} className="space-y-5">
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">用户名</label>
+            <input
+              value={username}
+              onChange={e => setUsername(e.target.value)}
+              autoComplete="username"
+              className="w-full border border-slate-300 rounded-lg px-3 py-2.5 outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="请输入用户名"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">密码</label>
+            <input
+              type="password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              autoComplete="current-password"
+              className="w-full border border-slate-300 rounded-lg px-3 py-2.5 outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="请输入密码"
+            />
+          </div>
+          {error && (
+            <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {error}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium rounded-lg py-2.5 transition"
+          >
+            {loading ? '登录中…' : '登录'}
+          </button>
+        </form>
+      </div>
     </div>
   )
 }
