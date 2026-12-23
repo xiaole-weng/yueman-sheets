@@ -1,7 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import Link from 'next/link'
 
 export default function FilesPage() {
   const router = useRouter()
@@ -15,9 +14,7 @@ export default function FilesPage() {
     if (res.ok) setFiles((await res.json()).files || [])
   }
 
-  useEffect(() => {
-    load()
-  }, [])
+  useEffect(() => { load() }, [])
 
   useEffect(() => {
     if (!files.some(f => f.parseStatus === 'parsing')) return
@@ -35,18 +32,14 @@ export default function FilesPage() {
       form.append('file', file)
       const res = await fetch('/api/files', { method: 'POST', body: form })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        alert(data.error || '上传失败')
-        return
-      }
+      if (!res.ok) return alert(data.error || '上传失败')
       setMsg('上传成功，正在解析…')
-      if (data.parseStatus === 'pending' || data.parseStatus !== 'done') {
+      if (data.parseStatus === 'pending') {
         fetch(`/api/files/${data.fileId}/parse`, { method: 'POST' }).catch(() => {})
       }
       await load()
-      const targetId = data.fileId ?? data.file?.id ?? data.id
-      if (targetId) {
-        router.push(`/files/${targetId}`)
+      if (data.fileId) {
+        window.open(`/files/${data.fileId}`, '_blank', 'noopener,noreferrer')
       }
     } catch (err: any) {
       alert('上传失败：' + (err?.message || '网络错误'))
@@ -63,9 +56,7 @@ export default function FilesPage() {
   }
 
   async function logout() {
-    try {
-      await fetch('/api/auth/logout', { method: 'POST' })
-    } catch {}
+    try { await fetch('/api/auth/logout', { method: 'POST' }) } catch {}
     window.location.href = '/login'
   }
 
@@ -74,9 +65,7 @@ export default function FilesPage() {
       <div className="max-w-4xl mx-auto p-6 space-y-4">
         <div className="flex items-center justify-between">
           <h1 className="text-xl font-bold">我的文件</h1>
-          <button onClick={logout} className="text-sm border border-red-300 text-red-600 px-3 py-1.5 rounded-lg bg-white">
-            退出登录
-          </button>
+          <button onClick={logout} className="text-sm border border-red-300 text-red-600 px-3 py-1.5 rounded-lg bg-white">退出登录</button>
         </div>
 
         <div className="border border-dashed border-slate-300 rounded-xl p-4 bg-white flex items-center gap-3">
@@ -90,26 +79,25 @@ export default function FilesPage() {
           {files.map(f => (
             <li key={f.id} className="border border-slate-200 rounded-lg p-3 bg-white flex items-center justify-between">
               <div>
-                <Link
+                <a
                   href={`/files/${f.id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="text-blue-600 font-medium hover:underline"
-                  onClick={e => e.stopPropagation()}
                 >
                   {f.fileName}
-                </Link>
+                </a>
                 <div className="text-xs text-gray-500">
                   {f.parseStatus === 'parsing' ? '解析中…' : f.parseStatus === 'error' ? '解析失败' : ''}
                 </div>
               </div>
               <div className="flex gap-3 items-center">
-                <a href={`/api/export/${f.id}`} className="text-blue-600 text-sm" onClick={e => e.stopPropagation()}>导出</a>
+                <a href={`/api/export/${f.id}`} className="text-blue-600 text-sm" target="_blank" rel="noopener noreferrer">导出</a>
                 <button onClick={() => del(f.id)} className="text-red-500 text-sm">删除</button>
               </div>
             </li>
           ))}
-          {files.length === 0 && (
-            <li className="text-sm text-slate-400 text-center py-6">暂无文件，请上传 Excel</li>
-          )}
+          {files.length === 0 && <li className="text-sm text-slate-400 text-center py-6">暂无文件，请上传 Excel / ZIP</li>}
         </ul>
       </div>
     </div>

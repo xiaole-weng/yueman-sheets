@@ -1,5 +1,4 @@
 import { NextRequest } from 'next/server'
-import JSZip from 'jszip'
 import { prisma } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
@@ -25,32 +24,16 @@ export async function POST(req: NextRequest) {
   const file = form.get('file') as File
   if (!file) return Response.json({ error: '未选择文件' }, { status: 400 })
 
-  let buf: Buffer = Buffer.from(await file.arrayBuffer())
-  let fileName = file.name
+  const buf = Buffer.from(await file.arrayBuffer())
   const lower = file.name.toLowerCase()
-  let isXlsx = lower.endsWith('.xlsx') || lower.endsWith('.xls')
-
-  if (lower.endsWith('.zip')) {
-    try {
-      const zip = await JSZip.loadAsync(buf)
-      const candidates = Object.values(zip.files).filter(f => !f.dir && /\.(xlsx|xls)$/i.test(f.name))
-      if (candidates.length > 0) {
-        const target = candidates[0]
-        const innerBuf = await target.async('nodebuffer')
-        buf = Buffer.from(innerBuf)
-        fileName = target.name.split('/').pop() || target.name
-        isXlsx = true
-      }
-    } catch {
-      return Response.json({ error: 'zip 解析失败' }, { status: 400 })
-    }
-  }
+  const isZip = lower.endsWith('.zip')
+  const isXlsx = lower.endsWith('.xlsx') || lower.endsWith('.xls')
 
   const excelFile = await prisma.excelFile.create({
     data: {
       ownerId: user.id,
-      fileName,
-      fileType: isXlsx ? 'xlsx' : 'archive',
+      fileName: file.name,
+      fileType: isZip ? 'zip' : isXlsx ? 'xlsx' : 'archive',
       size: buf.length,
       data: buf,
       parsed: false,
