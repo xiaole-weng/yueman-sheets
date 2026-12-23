@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     data: {
       ownerId: user.id,
       fileName: file.name,
-      fileType: isZip ? 'zip' : isXlsx ? 'xlsx' : 'archive',
+      fileType: isXlsx ? 'xlsx' : isZip ? 'zip' : 'archive',
       size: buf.length,
       data: buf,
       parsed: false,

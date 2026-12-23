@@ -153,17 +153,6 @@ function loadUndoRedoFromSession(sheetId: number): { undo: UndoItem[]; redo: Und
   }
 }
 
-const STATUS_BG: Record<string, string> = {
-  '✅': '#c6efce',
-  '❌': '#ffc7ce',
-  '🟢': '#dbeafe',
-}
-const STATUS_FONT: Record<string, string> = {
-  '✅': '#006100',
-  '❌': '#dc2626',
-  '🟢': '#1d4ed8',
-}
-
 export function SheetTable({
   sheetId, columns, conditions, readOnly, mode = 'sheet', pageId,
 }: {
@@ -320,9 +309,7 @@ export function SheetTable({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: next.data, version: row.version }),
     }).then(r => r.json()).then(d => {
-      if (d.row) {
-        updateRows(rows.map(r => r.id === d.row.id ? { ...r, version: d.row.version } : r))
-      }
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
   }
 
@@ -341,7 +328,7 @@ export function SheetTable({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: item.prevData, version: row.version }),
     }).then(r => r.json()).then(d => {
-      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? { ...r, version: d.row.version } : r))
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
   }
 
@@ -360,8 +347,12 @@ export function SheetTable({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: item.nextData, version: row.version }),
     }).then(r => r.json()).then(d => {
-      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? { ...r, version: d.row.version } : r))
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
+  }
+
+  function statusOf(row: Row) {
+    return String(row.data['col_status'] ?? '')
   }
 
   function rowStatusOf(row: Row): string {
@@ -377,13 +368,13 @@ export function SheetTable({
   function rowStyle(row: Row): React.CSSProperties {
     const s = rowStatusOf(row)
     const base: React.CSSProperties = {}
-    if (s === '✅') base.backgroundColor = STATUS_BG['✅']
+    if (s === '✅') base.backgroundColor = '#c6efce'
     if (s === '❌') {
-      base.color = STATUS_FONT['❌']
+      base.color = '#dc2626'
       base.fontWeight = 700
     }
     if (s === '🟢') {
-      base.color = STATUS_FONT['🟢']
+      base.color = '#1d4ed8'
       base.fontWeight = 600
     }
     if (flashRow === row.id) base.backgroundColor = '#fde68a'
@@ -396,18 +387,6 @@ export function SheetTable({
     const base: React.CSSProperties = {}
     if (st?.bg) base.backgroundColor = st.bg
     if (st?.font) base.color = st.font
-    const rs = rowStatusOf(row)
-    if (rs === '❌' && !st?.font) {
-      base.color = STATUS_FONT['❌']
-      base.fontWeight = 700
-    }
-    if (rs === '🟢' && !st?.font) {
-      base.color = STATUS_FONT['🟢']
-      base.fontWeight = 600
-    }
-    if (rs === '✅' && !st?.bg) {
-      base.backgroundColor = STATUS_BG['✅']
-    }
     return base
   }
 
@@ -442,19 +421,12 @@ export function SheetTable({
     if (colorFilter.size > 0) {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
-      const rs = rowStatusOf(r)
       const matchOne = (color: string) => {
         if (color === '__none__') {
-          const bg = openCol ? st?.bg : undefined
-          return !bg && !rs
+          if (openCol) return !st || !String(st?.[colorTarget] || '').trim()
+          return !Object.values(styles).some((x: any) => String(x?.[colorTarget] || '').trim())
         }
-        if (openCol) {
-          if (String(st?.bg || '').toUpperCase() === color.toUpperCase()) return true
-          if (colorTarget === 'font' && String(st?.font || '').toUpperCase() === color.toUpperCase()) return true
-          if (color === STATUS_BG[rs] && colorTarget === 'bg') return true
-          if (color === STATUS_FONT[rs] && colorTarget === 'font') return true
-          return false
-        }
+        if (openCol) return String(st?.[colorTarget] || '').toUpperCase() === color.toUpperCase()
         return Object.values(styles).some((x: any) => String(x?.[colorTarget] || '').toUpperCase() === color.toUpperCase())
       }
       if (!Array.from(colorFilter).some(matchOne)) return false
@@ -486,7 +458,6 @@ export function SheetTable({
     rows.forEach(r => {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
-      const rs = rowStatusOf(r)
       const list = openCol ? [st] : Object.values(styles)
       list.forEach((s: any) => {
         if (s?.bg) bgSet.add(String(s.bg).toUpperCase())
@@ -494,13 +465,6 @@ export function SheetTable({
         if (s?.font) fontSet.add(String(s.font).toUpperCase())
         else hasNoneFont = true
       })
-      if (rs) {
-        if (STATUS_BG[rs]) bgSet.add(STATUS_BG[rs].toUpperCase())
-        if (STATUS_FONT[rs]) fontSet.add(STATUS_FONT[rs].toUpperCase())
-      } else if (openCol && !st) {
-        hasNoneBg = true
-        hasNoneFont = true
-      }
     })
     return {
       bg: Array.from(bgSet).sort(),
@@ -522,6 +486,12 @@ export function SheetTable({
     const sum = nums.length ? nums.reduce((a, b) => a + b, 0) : null
     const avg = nums.length ? sum! / nums.length : null
     setSummary({ label: c.label, sum, avg, count })
+  }
+
+  function fmtNum(v: number | null) {
+    if (v == null) return '-'
+    if (Math.abs(v) >= 10000) return (v / 10000).toFixed(2) + '万'
+    return v.toFixed(2)
   }
 
   async function clearAllRows() {
@@ -627,27 +597,7 @@ export function SheetTable({
   }
 
   async function applyColor(type: 'font' | 'bg', color: string) {
-    if (readOnly) return
-    if (allSelected) {
-      const next = rows.map(r => {
-        const styles = { ...(r.data.__styles || {}) }
-        cols.forEach(c => {
-          styles[c.key] = { ...(styles[c.key] || {}), [type]: color }
-        })
-        return { ...r, data: { ...r.data, __styles: styles } }
-      })
-      updateRows(next)
-      next.forEach(r => {
-        if (r._blank) return
-        fetch(`/api/rows/${r.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data: r.data, version: r.version }),
-        })
-      })
-      return
-    }
-    if (selectedRow == null) return
+    if (selectedRow == null || readOnly) return
     const row = rows.find(r => r.id === selectedRow)
     if (!row || row._blank) return
     const styles = { ...(row.data.__styles || {}) }
@@ -977,7 +927,6 @@ export function SheetTable({
   })
 
   const orangeBox = 'outline outline-2 outline-orange-500 -outline-offset-1 z-20'
-  const redWhole = 'outline outline-4 outline-red-600 -outline-offset-2 z-30'
   const tableWidth = cols.reduce((s, c) => s + (c.width || 100), 48)
 
   return (
@@ -1011,7 +960,7 @@ export function SheetTable({
 
       {summary && (
         <div className="bg-blue-50 border border-black text-sm px-3 py-1.5 rounded">
-          <strong>{summary.label}</strong>：求和 {summary.sum != null ? summary.sum.toFixed(2) : '-'}，平均值 {summary.avg != null ? summary.avg.toFixed(2) : '-'}，计数 {summary.count}
+          <strong>{summary.label}</strong>：求和 {fmtNum(summary.sum)}，平均值 {fmtNum(summary.avg)}，计数 {summary.count}
           <button onClick={() => setSummary(null)} className="ml-3 text-xs text-blue-600">关闭</button>
         </div>
       )}
@@ -1033,7 +982,7 @@ export function SheetTable({
 
       <div
         ref={boxRef}
-        className={`overflow-auto border border-black bg-white relative ${allSelected ? redWhole : ''}`}
+        className="overflow-auto border-2 border-black bg-white relative"
         style={{ height: '70vh' }}
         onScroll={e => {
           if (restoringScrollRef.current) return
@@ -1050,7 +999,7 @@ export function SheetTable({
               <tr>
                 <th
                   style={{ backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
-                  className={`p-2 text-left cursor-pointer ${allSelected ? redWhole : ''}`}
+                  className={`p-2 text-left cursor-pointer ${allSelected ? 'outline outline-4 outline-red-600 -outline-offset-2' : ''}`}
                   onClick={(e) => { e.stopPropagation(); setAllSelected(v => !v); setSelectedRow(null); setSelectedCol(null); setRangeSel(null) }}
                 >#</th>
                 {cols.map((c, ci) => {

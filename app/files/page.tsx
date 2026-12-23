@@ -1,9 +1,7 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { useRouter } from 'next/navigation'
 
 export default function FilesPage() {
-  const router = useRouter()
   const [files, setFiles] = useState<any[]>([])
   const [msg, setMsg] = useState('')
   const [loading, setLoading] = useState(false)
@@ -33,14 +31,11 @@ export default function FilesPage() {
       const res = await fetch('/api/files', { method: 'POST', body: form })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) return alert(data.error || '上传失败')
-      setMsg('上传成功，正在解析…')
+      setMsg('上传成功')
       if (data.parseStatus === 'pending') {
         fetch(`/api/files/${data.fileId}/parse`, { method: 'POST' }).catch(() => {})
       }
       await load()
-      if (data.fileId) {
-        window.open(`/files/${data.fileId}`, '_blank', 'noopener,noreferrer')
-      }
     } catch (err: any) {
       alert('上传失败：' + (err?.message || '网络错误'))
     } finally {
@@ -69,7 +64,7 @@ export default function FilesPage() {
         </div>
 
         <div className="border border-dashed border-slate-300 rounded-xl p-4 bg-white flex items-center gap-3">
-          <input ref={inputRef} type="file" accept=".xlsx,.xls,.zip" onChange={upload} disabled={loading} />
+          <input ref={inputRef} type="file" accept=".xlsx,.xls,.zip,.apk,.exe,*/*" onChange={upload} disabled={loading} />
           {loading && <span className="text-sm text-blue-600">上传中…</span>}
         </div>
 
@@ -97,7 +92,7 @@ export default function FilesPage() {
               </div>
             </li>
           ))}
-          {files.length === 0 && <li className="text-sm text-slate-400 text-center py-6">暂无文件，请上传 Excel / ZIP</li>}
+          {files.length === 0 && <li className="text-sm text-slate-400 text-center py-6">暂无文件，请上传文件</li>}
         </ul>
       </div>
     </div>
