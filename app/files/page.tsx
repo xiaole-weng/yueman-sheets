@@ -44,8 +44,9 @@ export default function FilesPage() {
         fetch(`/api/files/${data.fileId}/parse`, { method: 'POST' }).catch(() => {})
       }
       await load()
-      if (data.fileId) {
-        router.push(`/files/${data.fileId}`)
+      const targetId = data.fileId ?? data.file?.id ?? data.id
+      if (targetId) {
+        router.push(`/files/${targetId}`)
       }
     } catch (err: any) {
       alert('上传失败：' + (err?.message || '网络错误'))
@@ -79,7 +80,7 @@ export default function FilesPage() {
         </div>
 
         <div className="border border-dashed border-slate-300 rounded-xl p-4 bg-white flex items-center gap-3">
-          <input ref={inputRef} type="file" accept=".xlsx,.xls" onChange={upload} disabled={loading} />
+          <input ref={inputRef} type="file" accept=".xlsx,.xls,.zip" onChange={upload} disabled={loading} />
           {loading && <span className="text-sm text-blue-600">上传中…</span>}
         </div>
 

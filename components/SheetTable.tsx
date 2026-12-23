@@ -152,6 +152,17 @@ function loadUndoRedoFromSession(sheetId: number): { undo: UndoItem[]; redo: Und
   }
 }
 
+const STATUS_BG: Record<string, string> = {
+  '✅': '#c6efce',
+  '❌': '#ffc7ce',
+  '🟢': '#dbeafe',
+}
+const STATUS_FONT: Record<string, string> = {
+  '✅': '#006100',
+  '❌': '#dc2626',
+  '🟢': '#1d4ed8',
+}
+
 export function SheetTable({
   sheetId, columns, conditions, readOnly, mode = 'sheet', pageId,
 }: {
@@ -356,22 +367,28 @@ export function SheetTable({
     return String(row.data['col_status'] ?? '')
   }
 
+  function rowStatusOf(row: Row): string {
+    const direct = String(row.data['col_status'] ?? '').trim()
+    if (direct === '✅' || direct === '❌' || direct === '🟢') return direct
+    for (const c of cols) {
+      const v = String(row.data[c.key] ?? '').trim()
+      if (v === '✅' || v === '❌' || v === '🟢') return v
+    }
+    return ''
+  }
+
   function rowStyle(row: Row): React.CSSProperties {
-    const s = statusOf(row)
-    const styles = (row.data.__styles || {}) as Record<string, any>
+    const s = rowStatusOf(row)
     const base: React.CSSProperties = {}
-    if (s === '✅') base.backgroundColor = '#c6efce'
+    if (s === '✅') base.backgroundColor = STATUS_BG['✅']
     if (s === '❌') {
-      base.color = '#dc2626'
+      base.color = STATUS_FONT['❌']
       base.fontWeight = 700
     }
     if (s === '🟢') {
-      base.color = '#1d4ed8'
+      base.color = STATUS_FONT['🟢']
       base.fontWeight = 600
     }
-    const first = Object.values(styles)[0] as any
-    if (first?.bg) base.backgroundColor = first.bg
-    if (first?.font) base.color = first.font
     if (flashRow === row.id) base.backgroundColor = '#fde68a'
     return base
   }
@@ -382,6 +399,18 @@ export function SheetTable({
     const base: React.CSSProperties = {}
     if (st?.bg) base.backgroundColor = st.bg
     if (st?.font) base.color = st.font
+    const rs = rowStatusOf(row)
+    if (rs === '❌' && !st?.font) {
+      base.color = STATUS_FONT['❌']
+      base.fontWeight = 700
+    }
+    if (rs === '🟢' && !st?.font) {
+      base.color = STATUS_FONT['🟢']
+      base.fontWeight = 600
+    }
+    if (rs === '✅' && !st?.bg) {
+      base.backgroundColor = STATUS_BG['✅']
+    }
     return base
   }
 
@@ -416,12 +445,19 @@ export function SheetTable({
     if (colorFilter.size > 0) {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
+      const rs = rowStatusOf(r)
       const matchOne = (color: string) => {
         if (color === '__none__') {
-          if (openCol) return !st || !String(st?.[colorTarget] || '').trim()
-          return !Object.values(styles).some((x: any) => String(x?.[colorTarget] || '').trim())
+          const bg = openCol ? st?.bg : undefined
+          return !bg && !rs
         }
-        if (openCol) return String(st?.[colorTarget] || '').toUpperCase() === color.toUpperCase()
+        if (openCol) {
+          if (String(st?.bg || '').toUpperCase() === color.toUpperCase()) return true
+          if (colorTarget === 'font' && String(st?.font || '').toUpperCase() === color.toUpperCase()) return true
+          if (color === STATUS_BG[rs] && colorTarget === 'bg') return true
+          if (color === STATUS_FONT[rs] && colorTarget === 'font') return true
+          return false
+        }
         return Object.values(styles).some((x: any) => String(x?.[colorTarget] || '').toUpperCase() === color.toUpperCase())
       }
       if (!Array.from(colorFilter).some(matchOne)) return false
@@ -453,6 +489,7 @@ export function SheetTable({
     rows.forEach(r => {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
+      const rs = rowStatusOf(r)
       const list = openCol ? [st] : Object.values(styles)
       list.forEach((s: any) => {
         if (s?.bg) bgSet.add(String(s.bg).toUpperCase())
@@ -460,6 +497,13 @@ export function SheetTable({
         if (s?.font) fontSet.add(String(s.font).toUpperCase())
         else hasNoneFont = true
       })
+      if (rs) {
+        if (STATUS_BG[rs]) bgSet.add(STATUS_BG[rs].toUpperCase())
+        if (STATUS_FONT[rs]) fontSet.add(STATUS_FONT[rs].toUpperCase())
+      } else if (openCol && !st) {
+        hasNoneBg = true
+        hasNoneFont = true
+      }
     })
     return {
       bg: Array.from(bgSet).sort(),
@@ -988,23 +1032,24 @@ export function SheetTable({
 
       <div
         ref={boxRef}
-        className="overflow-auto border border-black bg-white"
+        className="overflow-auto border border-black bg-white relative"
         style={{ height: '70vh' }}
         onScroll={e => {
           if (restoringScrollRef.current) return
           setScrollTop((e.target as HTMLDivElement).scrollTop)
         }}
       >
-        <div style={{ minHeight: totalH + 40, position: 'relative' }}>
+        {/* 固定表头 */}
+        <div className="sticky top-0 z-40 bg-white" style={{ borderBottom: '1px solid #000' }}>
           <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth }}>
             <colgroup>
               <col style={{ width: 48 }} />
               {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
             </colgroup>
-            <thead style={{ position: 'sticky', top: 0, zIndex: 50, backgroundColor: '#2563eb' }}>
+            <thead>
               <tr>
                 <th
-                  style={{ position: 'sticky', top: 0, zIndex: 51, backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
+                  style={{ backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
                   className={`p-2 text-left cursor-pointer ${allSelected ? 'outline outline-2 outline-red-600 -outline-offset-2' : ''}`}
                   onClick={(e) => { e.stopPropagation(); setAllSelected(v => !v); setSelectedRow(null); setSelectedCol(null) }}
                 >#</th>
@@ -1013,7 +1058,7 @@ export function SheetTable({
                   return (
                     <th
                       key={c.key}
-                      style={{ position: 'sticky', top: 0, zIndex: 51, backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
+                      style={{ backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
                       className={`p-2 text-left relative align-top ${isColSel ? orangeBox : ''}`}
                       onClick={() => { setSelectedCol(c.key); setSelectedRow(null); setAllSelected(false); calcSummary(c) }}
                     >
@@ -1188,109 +1233,115 @@ export function SheetTable({
                 })}
               </tr>
             </thead>
-            <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
-              {visible.map((r, i) => {
-                const isRowSel = selectedRow === r.id && selectedCol == null
-                return (
-                  <tr
-                    key={r.id}
-                    style={{ ...rowStyle(r), height: ROW_H }}
-                    onClick={() => { setSelectedRow(r.id); setAllSelected(false); flash(r.id) }}
-                  >
-                    <td
-                      tabIndex={0}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        setSelectedRow(r.id)
-                        setSelectedCol(null)
-                        setAllSelected(false)
-                        rootRef.current?.focus()
-                      }}
-                      style={{ border: '1px solid #000' }}
-                      className={`p-1 text-xs text-gray-600 cursor-pointer ${isRowSel ? orangeBox : ''}`}
-                    >
-                      {r._blank ? '' : start + i + 1}
-                    </td>
-                    {cols.map(c => {
-                      const isEditing = editingCell?.rowId === r.id && editingCell?.colKey === c.key
-                      const isCellSel = selectedRow === r.id && selectedCol === c.key
-                      const isColSel = selectedCol === c.key && selectedRow == null
-                      const val = r.data[c.key]
-                      const hasText = String(val ?? '').trim() !== ''
-                      const isStatusCol = c.key === 'col_status'
-                      return (
-                        <td
-                          key={c.key}
-                          style={{ ...cellStyle(r, c.key), border: '1px solid #000' }}
-                          className={`p-1 relative ${isCellSel || isRowSel || isColSel ? orangeBox : ''}`}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setSelectedRow(r.id)
-                            setSelectedCol(c.key)
-                            setAllSelected(false)
-                            rootRef.current?.focus()
-                          }}
-                          onDoubleClick={() => {
-                            if (!isStatusCol) startCellEdit(r, c.key)
-                          }}
-                        >
-                          {isStatusCol ? (
-                            <select
-                              disabled={readOnly}
-                              value={String(r.data[c.key] ?? '')}
-                              onChange={e => {
-                                if (r._blank) {
-                                  const data = { ...r.data, [c.key]: e.target.value }
-                                  fetch('/api/rows', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ sheetId, data }),
-                                  }).then(res => res.json()).then(d => {
-                                    if (d.row) {
-                                      updateRows([...rows, d.row])
-                                      setSelectedRow(d.row.id)
-                                      setSelectedCol(c.key)
-                                    }
-                                  })
-                                } else {
-                                  saveCell(r, c.key, e.target.value)
-                                }
-                              }}
-                              className="w-full bg-transparent outline-none"
-                            >
-                              <option value="">—</option>
-                              <option value="✅">✅</option>
-                              <option value="❌">❌</option>
-                              <option value="🟢">🟢</option>
-                            </select>
-                          ) : isEditing ? (
-                            <input
-                              autoFocus
-                              data-row-id={r.id}
-                              data-col-key={c.key}
-                              value={editValue}
-                              onChange={e => setEditValue(e.target.value)}
-                              onBlur={commitCellEdit}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter') { e.preventDefault(); commitCellEdit() }
-                                if (e.key === 'Escape') { e.preventDefault(); setEditingCell(null) }
-                              }}
-                              className="w-full bg-white text-black outline-none"
-                            />
-                          ) : (
-                            <span className="block w-full truncate" data-row-id={r.id} data-col-key={c.key}>
-                              {displayValue(c.key, val)}
-                            </span>
-                          )}
-                        </td>
-                      )
-                    })}
-                  </tr>
-                )
-              })}
-            </tbody>
           </table>
         </div>
+        {/* 可滚动表体 */}
+        <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth }}>
+          <colgroup>
+            <col style={{ width: 48 }} />
+            {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
+          </colgroup>
+          <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
+            {visible.map((r, i) => {
+              const isRowSel = selectedRow === r.id && selectedCol == null
+              return (
+                <tr
+                  key={r.id}
+                  style={{ ...rowStyle(r), height: ROW_H }}
+                  onClick={() => { setSelectedRow(r.id); setAllSelected(false); flash(r.id) }}
+                >
+                  <td
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setSelectedRow(r.id)
+                      setSelectedCol(null)
+                      setAllSelected(false)
+                      rootRef.current?.focus()
+                    }}
+                    style={{ border: '1px solid #000' }}
+                    className={`p-1 text-xs text-gray-600 cursor-pointer ${isRowSel ? orangeBox : ''}`}
+                  >
+                    {r._blank ? '' : start + i + 1}
+                  </td>
+                  {cols.map(c => {
+                    const isEditing = editingCell?.rowId === r.id && editingCell?.colKey === c.key
+                    const isCellSel = selectedRow === r.id && selectedCol === c.key
+                    const isColSel = selectedCol === c.key && selectedRow == null
+                    const val = r.data[c.key]
+                    const isStatusCol = c.key === 'col_status'
+                    return (
+                      <td
+                        key={c.key}
+                        style={{ ...cellStyle(r, c.key), border: '1px solid #000' }}
+                        className={`p-1 relative ${isCellSel || isRowSel || isColSel ? orangeBox : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setSelectedRow(r.id)
+                          setSelectedCol(c.key)
+                          setAllSelected(false)
+                          rootRef.current?.focus()
+                        }}
+                        onDoubleClick={() => {
+                          if (!isStatusCol) startCellEdit(r, c.key)
+                        }}
+                      >
+                        {isStatusCol ? (
+                          <select
+                            disabled={readOnly}
+                            value={String(r.data[c.key] ?? '')}
+                            onChange={e => {
+                              if (r._blank) {
+                                const data = { ...r.data, [c.key]: e.target.value }
+                                fetch('/api/rows', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ sheetId, data }),
+                                }).then(res => res.json()).then(d => {
+                                  if (d.row) {
+                                    updateRows([...rows, d.row])
+                                    setSelectedRow(d.row.id)
+                                    setSelectedCol(c.key)
+                                  }
+                                })
+                              } else {
+                                saveCell(r, c.key, e.target.value)
+                              }
+                            }}
+                            className="w-full bg-transparent outline-none"
+                          >
+                            <option value="">—</option>
+                            <option value="✅">✅</option>
+                            <option value="❌">❌</option>
+                            <option value="🟢">🟢</option>
+                          </select>
+                        ) : isEditing ? (
+                          <input
+                            autoFocus
+                            data-row-id={r.id}
+                            data-col-key={c.key}
+                            value={editValue}
+                            onChange={e => setEditValue(e.target.value)}
+                            onBlur={commitCellEdit}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') { e.preventDefault(); commitCellEdit() }
+                              if (e.key === 'Escape') { e.preventDefault(); setEditingCell(null) }
+                            }}
+                            className="w-full bg-white text-black outline-none"
+                          />
+                        ) : (
+                          <span className="block w-full truncate" data-row-id={r.id} data-col-key={c.key}>
+                            {displayValue(c.key, val)}
+                          </span>
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
       </div>
     </div>
   )
