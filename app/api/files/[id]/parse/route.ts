@@ -59,6 +59,30 @@ function cellToValue(v: any, isDateCol = false): any {
   return String(v)
 }
 
+// Excel 主题色索引 -> ARGB（Office 默认主题，覆盖红/绿/蓝/黄等常用色）
+const THEME_COLORS: Record<number, string> = {
+  0: 'FFFFFFFF', // lt1
+  1: 'FF000000', // dk1
+  2: 'FFE7E6E6', // lt2
+  3: 'FF44546A', // dk2
+  4: 'FF4472C4', // accent1 蓝
+  5: 'FFED7D31', // accent2 橙
+  6: 'FFA5A5A5', // accent3 灰
+  7: 'FFFFC000', // accent4 黄
+  8: 'FF5B9BD5', // accent5 浅蓝
+  9: 'FF70AD47', // accent6 绿
+}
+
+// Excel indexed 调色板（常用部分：0-15 标准色，16-31 等）
+const INDEXED_COLORS: Record<number, string> = {
+  0: 'FF000000', 1: 'FFFFFFFF', 2: 'FFFF0000', 3: 'FF00FF00',
+  4: 'FF0000FF', 5: 'FFFFFF00', 6: 'FFFF00FF', 7: 'FF00FFFF',
+  8: 'FF000000', 9: 'FFFFFFFF', 10: 'FFFF0000', 11: 'FF00FF00',
+  12: 'FF0000FF', 13: 'FFFFFF00', 14: 'FFFF00FF', 15: 'FF00FFFF',
+  16: 'FF800000', 17: 'FF008000', 18: 'FF000080', 19: 'FF808000',
+  20: 'FF800080', 21: 'FF008080', 22: 'FFC0C0C0', 23: 'FF808080',
+}
+
 function argbToHex(argb?: string): string | undefined {
   if (!argb) return undefined
   const s = String(argb).trim()
@@ -68,24 +92,40 @@ function argbToHex(argb?: string): string | undefined {
   return undefined
 }
 
+function resolveColor(c: any): string | undefined {
+  if (!c) return undefined
+  if (c.argb) return argbToHex(c.argb)
+  if (c.rgb) return argbToHex(c.rgb)
+  if (typeof c.theme === 'number') return argbToHex(THEME_COLORS[c.theme])
+  if (typeof c.indexed === 'number') return argbToHex(INDEXED_COLORS[c.indexed])
+  return undefined
+}
+
 function extractCellStyle(cell: any): { font?: string; bg?: string } | null {
   const out: { font?: string; bg?: string } = {}
   try {
-    const fontColor = cell?.font?.color
-    if (fontColor) {
-      const hex = argbToHex(fontColor.argb || fontColor.rgb)
-      if (hex) out.font = hex
-    }
+    const fontHex = resolveColor(cell?.font?.color)
+    if (fontHex) out.font = fontHex
+
     const fill = cell?.fill
-    if (fill && fill.type === 'pattern' && fill.pattern === 'solid') {
-      const fg = fill.fgColor
-      if (fg) {
-        const hex = argbToHex(fg.argb || fg.rgb)
-        if (hex) out.bg = hex
+    if (fill && fill.type === 'pattern') {
+      // solid：fgColor 是底色；none：视为无填充（前端筛 __none__ 会命中）
+      if (fill.pattern === 'solid') {
+        const fg = resolveColor(fill.fgColor)
+        if (fg) out.bg = fg
+      } else if (fill.pattern === 'none') {
+        const fg = resolveColor(fill.fgColor)
+        // 明确白色填充也写入，其余忽略
+        if (fg === '#FFFFFF') out.bg = '#FFFFFF'
       }
     }
   } catch {}
   return Object.keys(out).length ? out : null
+}
+
+function isSummaryRow(obj: Record<string, any>, columns: { key: string; label: string }[]): boolean {
+  const firstCols = columns.slice(0, 3).map(c => String(obj[c.key] ?? '').trim())
+  return firstCols.some(v => /^(合计|总计|小计|合计:|总计:|小计:)/.test(v))
 }
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
@@ -249,10 +289,22 @@ async function parseFile(id: number) {
             obj['col_status'] = ''
           }
 
-          if (Object.values(obj).some(v => String(v ?? '').trim() !== '' && v !== obj.__styles)) {
-            buffer.push(obj)
-            if (buffer.length >= 500) await flush()
+          // 标记合计行，前端汇总跳过
+          if (isSummaryRow(obj, columns)) {
+            obj.__summary = true
           }
+
+          const hasContent = Object.entries(obj).some(([k, v]) => {
+            if (k === '__styles' || k === '__summary' || k === 'col_status') return false
+            return String(v ?? '').trim() !== ''
+          })
+
+          // 保留空行（标记 __empty），保证 rowIndex 与 Excel 真实行号一致，合并单元格 ref 不错位
+          if (!hasContent) {
+            obj.__empty = true
+          }
+          buffer.push(obj)
+          if (buffer.length >= 500) await flush()
         }
         rowIndex++
       }

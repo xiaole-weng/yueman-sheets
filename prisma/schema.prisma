@@ -23,19 +23,19 @@ model AppSetting {
 }
 
 model ExcelFile {
-  id        Int      @id @default(autoincrement())
-  ownerId   Int
-  fileName  String
-  fileType  String   @default("xlsx")
-  size      Int      @default(0)
-  data      Bytes?
-  parsed    Boolean  @default(false)
-  parseStatus String @default("pending")
-  parseError String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  deletedAt DateTime?
-  sheets    ExcelSheet[]
+  id          Int      @id @default(autoincrement())
+  ownerId     Int
+  fileName    String
+  fileType    String   @default("xlsx")
+  size        Int      @default(0)
+  data        Bytes?
+  parsed      Boolean  @default(false)
+  parseStatus String   @default("pending")
+  parseError  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+  sheets      ExcelSheet[]
   @@index([ownerId])
 }
 
@@ -97,4 +97,5 @@ model RecordHistory {
   changedBy Int?
   changedAt DateTime @default(now())
   reason    String?
+  @@index([tableName, recordId, changedAt])
 }

@@ -27,13 +27,18 @@ export async function POST(req: NextRequest) {
   })
   let nextIndex = (maxAgg._max.rowIndex ?? 0) + 1
 
-  await prisma.$transaction(
-    rows.map((r) =>
-      r.id
-        ? prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })
-        : prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })
-    )
-  )
+  const toUpdate = rows.filter(r => r && Number.isFinite(Number(r.id)) && Number(r.id) > 0)
+  const toCreate = rows.filter(r => !r || !Number.isFinite(Number(r.id)) || Number(r.id) <= 0)
 
-  return Response.json({ ok: true, count: rows.length })
+  await prisma.$transaction([
+    ...toUpdate.map(r => prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })),
+    ...toCreate.map(r => prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })),
+  ])
+
+  const latest = await prisma.excelRow.findMany({
+    where: { sheetId: sheetId! },
+    orderBy: { rowIndex: 'asc' },
+  })
+
+  return Response.json({ ok: true, count: rows.length, rows: latest })
 }

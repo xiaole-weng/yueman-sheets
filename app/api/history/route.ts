@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
   if (!tableName || !Number.isFinite(recordId)) {
     return Response.json({ error: '参数缺失' }, { status: 400 })
   }
-  await prisma.recordHistory.create({
+  const created = await prisma.recordHistory.create({
     data: {
       tableName: String(tableName),
       recordId,
@@ -41,5 +41,5 @@ export async function POST(req: NextRequest) {
       reason: String(body?.reason || 'event'),
     },
   })
-  return Response.json({ ok: true })
+  return Response.json({ ok: true, id: created.id })
 }

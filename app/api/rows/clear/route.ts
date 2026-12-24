@@ -5,7 +5,6 @@ import { requireUser } from '@/lib/auth'
 export async function POST(req: NextRequest) {
   const user = await requireUser()
   const body = await req.json().catch(() => ({}))
-
   const sheetId = body?.sheetId != null ? Number(body.sheetId) : null
   const rowIds: number[] = Array.isArray(body?.rowIds)
     ? body.rowIds.map(Number).filter((n: number) => Number.isFinite(n))
@@ -21,7 +20,6 @@ export async function POST(req: NextRequest) {
       include: { file: true },
     })
     if (!sheet) return Response.json({ error: '工作表不存在' }, { status: 404 })
-
     const ownerId = sheet.file?.ownerId
     if (user.role !== 'super_admin' && ownerId !== user.id) {
       return Response.json({ error: '无权限' }, { status: 403 })
