@@ -496,8 +496,10 @@ export function SheetTable({
       list.forEach((s: any) => {
         const bg = normColor(s?.bg)
         const ft = normColor(s?.font)
-        if (bg && bg !== '__none__') bgSet.add(bg)
-        if (ft && ft !== '__none__') fontSet.add(ft)
+        if (bg === '__none__') bgSet.add('#FFFFFF')
+        else if (bg) bgSet.add(bg)
+        if (ft === '__none__') fontSet.add('#000000')
+        else if (ft) fontSet.add(ft)
       })
     })
     return { bg: Array.from(bgSet).sort(), font: Array.from(fontSet).sort() }
@@ -517,13 +519,16 @@ export function SheetTable({
     const count = nums.length
     const sum = count ? nums.reduce((a, b) => a + b, 0) : null
     const avg = count ? sum! / count : null
-    setSummary({ label: c.label, sum, avg, count })
+    setSummary({ label: c.label, sum, avg, count: count + 1 })
   }
 
   function fmtNum(v: number | null) {
     if (v == null) return '-'
-    if (Math.abs(v) >= 10000) return (v / 10000).toFixed(2) + '万'
-    return v.toFixed(2)
+    if (Math.abs(v) >= 10000) {
+      const wan = v / 10000
+      return `${Math.floor(wan)}万${Math.round(v - Math.floor(wan) * 10000)}`
+    }
+    return Number.isInteger(v) ? String(v) : v.toFixed(2)
   }
 
   async function clearAllRows() {
@@ -1289,10 +1294,6 @@ export function SheetTable({
                                     ))}
                                   </div>
                                 )}
-                                <div className="flex justify-end gap-2 mt-2">
-                                  <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>取消</button>
-                                  <button className="bg-blue-600 text-white rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>确定</button>
-                                </div>
                               </div>
                             )}
                             {tab === 'color' && (
@@ -1346,6 +1347,11 @@ export function SheetTable({
                                 <input className="border border-black rounded text-xs w-full" placeholder="条件值（包含）" onChange={e => setFilters(f => ({ ...f, [c.key]: new Set(allFilterValues.filter(v => v.includes(e.target.value))) }))} />
                               </div>
                             )}
+                            <div className="flex justify-end gap-2 mt-2 border-t border-black pt-2">
+                              <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={clearAllFilters}>清除筛选</button>
+                              <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>取消</button>
+                              <button className="bg-blue-600 text-white rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>确定</button>
+                            </div>
                           </div>
                         )}
                       </th>
