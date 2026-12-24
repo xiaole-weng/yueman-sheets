@@ -14,7 +14,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="zh-CN">
       <body className="min-h-screen bg-gray-50">
-        <header className="sticky top-0 z-50 bg-blue-900 text-white shadow">
+        <header id="global-header" className="sticky top-0 z-50 bg-blue-900 text-white shadow">
           <div className="flex items-center gap-1 px-4 h-14">
             <NavLink href="/files">文件</NavLink>
             <NavLink href="/share">共享</NavLink>

@@ -6,7 +6,7 @@ export async function GET(req: NextRequest) {
   await requireUser()
   const table = req.nextUrl.searchParams.get('table') || 'ExcelRow'
   const recordId = Number(req.nextUrl.searchParams.get('recordId'))
-  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 200), 500)
+  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 500), 1000)
   if (!Number.isFinite(recordId) || recordId <= 0) return Response.json({ list: [] })
   const list = await prisma.recordHistory.findMany({
     where: { tableName: table, recordId },
@@ -26,15 +26,19 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const user = await requireUser()
-  const { tableName, recordId, reason } = await req.json().catch(() => ({}))
-  if (!tableName || !recordId) return Response.json({ error: '参数缺失' }, { status: 400 })
+  const body = await req.json().catch(() => ({}))
+  const tableName = body?.tableName
+  const recordId = Number(body?.recordId)
+  if (!tableName || !Number.isFinite(recordId)) {
+    return Response.json({ error: '参数缺失' }, { status: 400 })
+  }
   await prisma.recordHistory.create({
     data: {
       tableName: String(tableName),
-      recordId: Number(recordId),
-      snapshot: {} as any,
+      recordId,
+      snapshot: (body?.snapshot ?? {}) as any,
       changedBy: user.id,
-      reason: String(reason || 'event'),
+      reason: String(body?.reason || 'event'),
     },
   })
   return Response.json({ ok: true })

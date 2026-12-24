@@ -26,6 +26,16 @@ const undoCache = new Map<number, UndoItem[]>()
 const redoCache = new Map<number, UndoItem[]>()
 const colsCache = new Map<number, Col[]>()
 
+const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
+const STATUS_BG: Record<string, string> = {
+  '✅': '#C6EFCE',
+  '❌': '#FFF2CC',
+}
+const STATUS_FONT: Record<string, string> = {
+  '❌': '#DC2626',
+  '🟢': '#1D4ED8',
+}
+
 function normalizeCols(input: any[]): Col[] {
   return (input || []).map((c: any) => ({
     key: c.key,
@@ -151,16 +161,6 @@ function loadUndoRedoFromSession(sheetId: number): { undo: UndoItem[]; redo: Und
   } catch {
     return { undo: [], redo: [] }
   }
-}
-
-const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
-const STATUS_BG: Record<string, string> = {
-  '✅': '#c6efce',
-  '❌': '#fff2cc',
-}
-const STATUS_FONT: Record<string, string> = {
-  '❌': '#dc2626',
-  '🟢': '#1d4ed8',
 }
 
 export function SheetTable({
@@ -324,12 +324,12 @@ export function SheetTable({
     })
   }
 
-  async function logHistory(tableName: string, recordId: number, reason: string) {
+  async function logHistory(tableName: string, recordId: number, reason: string, snapshot?: any) {
     try {
       await fetch('/api/history', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tableName, recordId, reason }),
+        body: JSON.stringify({ tableName, recordId, reason, snapshot }),
       })
     } catch {}
   }
@@ -351,7 +351,7 @@ export function SheetTable({
     }).then(r => r.json()).then(d => {
       if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
-    logHistory('ExcelRow', row.id, 'undo')
+    logHistory('ExcelRow', row.id, 'undo', { data: item.prevData })
   }
 
   function redo() {
@@ -371,7 +371,7 @@ export function SheetTable({
     }).then(r => r.json()).then(d => {
       if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
     })
-    logHistory('ExcelRow', row.id, 'redo')
+    logHistory('ExcelRow', row.id, 'redo', { data: item.nextData })
   }
 
   function rowStatusOf(row: Row): string {
@@ -441,21 +441,32 @@ export function SheetTable({
     if (colorBg.size > 0 || colorFont.size > 0) {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
+      const rs = rowStatusOf(r)
       const matchBg = (color: string) => {
         if (color === '__none__') {
-          if (openCol) return !st || !String(st?.bg || '').trim()
-          return !Object.values(styles).some((x: any) => String(x?.bg || '').trim())
+          const bg = openCol ? st?.bg : undefined
+          return !bg && !rs
         }
-        if (openCol) return String(st?.bg || '').toUpperCase() === color.toUpperCase()
-        return Object.values(styles).some((x: any) => String(x?.bg || '').toUpperCase() === color.toUpperCase())
+        if (openCol) {
+          if (String(st?.bg || '').toUpperCase() === color.toUpperCase()) return true
+          if (STATUS_BG[rs] && STATUS_BG[rs].toUpperCase() === color.toUpperCase()) return true
+          return false
+        }
+        return Object.values(styles).some((x: any) => String(x?.bg || '').toUpperCase() === color.toUpperCase()) ||
+          Object.values(STATUS_BG).some(bg => bg.toUpperCase() === color.toUpperCase() && rs)
       }
       const matchFont = (color: string) => {
         if (color === '__none__') {
-          if (openCol) return !st || !String(st?.font || '').trim()
-          return !Object.values(styles).some((x: any) => String(x?.font || '').trim())
+          const f = openCol ? st?.font : undefined
+          return !f && !rs
         }
-        if (openCol) return String(st?.font || '').toUpperCase() === color.toUpperCase()
-        return Object.values(styles).some((x: any) => String(x?.font || '').toUpperCase() === color.toUpperCase())
+        if (openCol) {
+          if (String(st?.font || '').toUpperCase() === color.toUpperCase()) return true
+          if (STATUS_FONT[rs] && STATUS_FONT[rs].toUpperCase() === color.toUpperCase()) return true
+          return false
+        }
+        return Object.values(styles).some((x: any) => String(x?.font || '').toUpperCase() === color.toUpperCase()) ||
+          Object.values(STATUS_FONT).some(f => f.toUpperCase() === color.toUpperCase() && rs)
       }
       if (colorBg.size > 0 && !Array.from(colorBg).some(matchBg)) return false
       if (colorFont.size > 0 && !Array.from(colorFont).some(matchFont)) return false
@@ -487,6 +498,7 @@ export function SheetTable({
     rows.forEach(r => {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
+      const rs = rowStatusOf(r)
       const list = openCol ? [st] : Object.values(styles)
       list.forEach((s: any) => {
         if (s?.bg) bgSet.add(String(s.bg).toUpperCase())
@@ -494,6 +506,13 @@ export function SheetTable({
         if (s?.font) fontSet.add(String(s.font).toUpperCase())
         else hasNoneFont = true
       })
+      if (rs) {
+        if (STATUS_BG[rs]) bgSet.add(STATUS_BG[rs].toUpperCase())
+        if (STATUS_FONT[rs]) fontSet.add(STATUS_FONT[rs].toUpperCase())
+      } else if (openCol && !st) {
+        hasNoneBg = true
+        hasNoneFont = true
+      }
     })
     return {
       bg: Array.from(bgSet).sort(),
@@ -552,7 +571,7 @@ export function SheetTable({
     setSelectedRow(null)
     setSelectedCol(null)
     setRangeSel(null)
-    logHistory('ExcelRow', row.id, 'delete-row')
+    logHistory('ExcelRow', row.id, 'delete-row', { data: prevData })
   }
 
   async function persistCols(nextCols: Col[]) {
@@ -642,6 +661,7 @@ export function SheetTable({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: empty, version: row.version }),
     })
+    logHistory('ExcelRow', row.id, 'clear-row', { data: prevData })
   }
 
   async function applyColor(type: 'font' | 'bg', color: string) {
@@ -662,31 +682,43 @@ export function SheetTable({
     const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
-    if (r1 === r2 && c1 === c2) return
+    if (r1 === r2 && c1 === c2) return alert('请先拖选多个单元格')
     const topRow = displayed[r1]
     if (!topRow) return
     const mergedText = []
+    const updates: { row: Row; nextData: Record<string, any> }[] = []
     for (let ri = r1; ri <= r2; ri++) {
       const row = displayed[ri]
       if (!row) continue
+      const nextData = { ...row.data }
       for (let ci = c1; ci <= c2; ci++) {
         const col = cols[ci]
         if (!col) continue
         const v = String(row.data[col.key] ?? '').trim()
         if (v) mergedText.push(v)
+        if (!(ri === r1 && ci === c1)) nextData[col.key] = ''
       }
+      if (ri === r1) {
+        nextData[cols[c1].key] = mergedText.join(' ')
+        nextData.__merge = { r1, c1, r2, c2 }
+      }
+      updates.push({ row, nextData })
     }
-    const topCol = cols[c1]
-    if (!topCol) return
-    const mergeMeta = { r1, c1, r2, c2 }
-    const nextData = { ...topRow.data, [topCol.key]: mergedText.join(' '), __merge: mergeMeta }
-    pushUndo({ rowId: topRow.id, prevData: { ...topRow.data }, nextData })
-    updateRows(rows.map(r => r.id === topRow.id ? { ...r, data: nextData } : r))
-    fetch(`/api/rows/${topRow.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: nextData, version: topRow.version }),
+    pushUndo({ rowId: topRow.id, prevData: { ...topRow.data }, nextData: updates[0].nextData })
+    const nextRows = rows.map(r => {
+      const u = updates.find(x => x.row.id === r.id)
+      return u ? { ...r, data: u.nextData } : r
     })
+    updateRows(nextRows)
+    for (const u of updates) {
+      if (u.row._blank) continue
+      await fetch(`/api/rows/${u.row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: u.nextData, version: u.row.version }),
+      })
+    }
+    logHistory('ExcelRow', topRow.id, 'merge', { merge: { r1, c1, r2, c2 } })
   }
 
   async function unmergeCells() {
@@ -704,11 +736,12 @@ export function SheetTable({
         delete nextData.__merge
         pushUndo({ rowId: row.id, prevData: { ...row.data }, nextData })
         updateRows(rows.map(r => r.id === row.id ? { ...r, data: nextData } : r))
-        fetch(`/api/rows/${row.id}`, {
+        await fetch(`/api/rows/${row.id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ data: nextData, version: row.version }),
         })
+        logHistory('ExcelRow', row.id, 'unmerge', { merge: m })
       }
     }
   }
@@ -717,9 +750,9 @@ export function SheetTable({
     const rid = rowId ?? selectedRow
     const queries: Promise<any>[] = []
     if (rid && rid > 0) {
-      queries.push(fetch(`/api/history?table=ExcelRow&recordId=${rid}&limit=200`).then(r => r.json()))
+      queries.push(fetch(`/api/history?table=ExcelRow&recordId=${rid}&limit=500`).then(r => r.json()))
     }
-    queries.push(fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=200`).then(r => r.json()))
+    queries.push(fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=500`).then(r => r.json()))
     const results = await Promise.all(queries)
     const merged = results
       .flatMap(r => r.list || [])
@@ -900,6 +933,7 @@ export function SheetTable({
       })
       if (!res.ok) { alert('粘贴失败：' + (await res.text())); return }
     }
+    logHistory('ExcelSheet', sheetId, 'paste', { count: payload.length })
     rowsCache.delete(sheetId)
     await loadAll(true)
   }
@@ -1019,7 +1053,7 @@ export function SheetTable({
 
       {historyOpen && (
         <div className="border border-black rounded p-3 bg-white">
-          <div className="font-bold mb-2">历史记录（最近 200 条）</div>
+          <div className="font-bold mb-2">历史记录（最近 500 条）</div>
           <ul className="space-y-1 text-sm max-h-64 overflow-auto">
             {history.map(h => (
               <li key={h.id} className="flex justify-between">
@@ -1044,7 +1078,7 @@ export function SheetTable({
       >
         <div style={{ height: totalH + 40, position: 'relative' }}>
           <div className="sticky top-0 z-40 bg-white" style={{ borderBottom: '1px solid #000' }}>
-            <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth }}>
+            <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth, borderCollapse: 'collapse' }}>
               <colgroup>
                 <col style={{ width: 48 }} />
                 {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
@@ -1233,7 +1267,7 @@ export function SheetTable({
               </thead>
             </table>
           </div>
-          <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth, borderCollapse: 'collapse' }}>
+          <table className="min-w-full text-sm" style={{ tableLayout: 'fixed', width: tableWidth, borderCollapse: 'collapse' }}>
             <colgroup>
               <col style={{ width: 48 }} />
               {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}

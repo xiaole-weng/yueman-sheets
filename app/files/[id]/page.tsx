@@ -38,6 +38,15 @@ export default function FileDetailPage() {
     return () => clearInterval(timer)
   }, [id, file?.parseStatus])
 
+  // 详情页隐藏顶部全局导航栏（文件/共享/管理/退出）
+  useEffect(() => {
+    const header = document.getElementById('global-header')
+    if (header) header.style.display = 'none'
+    return () => {
+      if (header) header.style.display = ''
+    }
+  }, [])
+
   async function addPage() {
     const name = prompt('页面名称')
     if (!name) return
