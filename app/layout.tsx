@@ -2,7 +2,10 @@ import './globals.css'
 import Link from 'next/link'
 import { getSession } from '@/lib/auth'
 
-export const metadata = { title: '云端表格' }
+export const metadata = {
+  title: '云端表格',
+  icons: { icon: '/icon.ico' },
+}
 export const dynamic = 'force-dynamic'
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

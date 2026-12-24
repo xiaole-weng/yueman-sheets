@@ -7,8 +7,8 @@ type UndoItem = { rowId: number; prevData: Record<string, any>; nextData: Record
 type FilterState = {
   query: string
   filters: Record<string, Set<string>>
-  colorFilter: Set<string>
-  colorTarget: 'bg' | 'font'
+  colorBg: Set<string>
+  colorFont: Set<string>
   scrollTop: number
 }
 type RangeSel = { rowA: number; rowB: number; colA: number; colB: number }
@@ -95,8 +95,8 @@ function saveFilterCache(sheetId: number, state: FilterState) {
       obj[k] = {
         query: v.query,
         filters: Object.fromEntries(Object.entries(v.filters).map(([ck, set]) => [ck, Array.from(set)])),
-        colorFilter: Array.from(v.colorFilter),
-        colorTarget: v.colorTarget,
+        colorBg: Array.from(v.colorBg),
+        colorFont: Array.from(v.colorFont),
         scrollTop: v.scrollTop,
       }
     })
@@ -119,8 +119,8 @@ function loadFilterCacheFromSession(sheetId: number): FilterState | undefined {
     const state: FilterState = {
       query: item.query || '',
       filters,
-      colorFilter: new Set(Array.isArray(item.colorFilter) ? item.colorFilter : []),
-      colorTarget: item.colorTarget === 'font' ? 'font' : 'bg',
+      colorBg: new Set(Array.isArray(item.colorBg) ? item.colorBg : []),
+      colorFont: new Set(Array.isArray(item.colorFont) ? item.colorFont : []),
       scrollTop: Number(item.scrollTop) || 0,
     }
     filterCache.set(sheetId, state)
@@ -153,6 +153,16 @@ function loadUndoRedoFromSession(sheetId: number): { undo: UndoItem[]; redo: Und
   }
 }
 
+const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
+const STATUS_BG: Record<string, string> = {
+  '✅': '#c6efce',
+  '❌': '#fff2cc',
+}
+const STATUS_FONT: Record<string, string> = {
+  '❌': '#dc2626',
+  '🟢': '#1d4ed8',
+}
+
 export function SheetTable({
   sheetId, columns, conditions, readOnly, mode = 'sheet', pageId,
 }: {
@@ -171,8 +181,8 @@ export function SheetTable({
   const [query, setQuery] = useState(initialFilter?.query || '')
   const [showYear, setShowYear] = useState(false)
   const [filters, setFilters] = useState<Record<string, Set<string>>>(initialFilter?.filters || {})
-  const [colorFilter, setColorFilter] = useState<Set<string>>(initialFilter?.colorFilter || new Set())
-  const [colorTarget, setColorTarget] = useState<'bg' | 'font'>(initialFilter?.colorTarget || 'bg')
+  const [colorBg, setColorBg] = useState<Set<string>>(initialFilter?.colorBg || new Set())
+  const [colorFont, setColorFont] = useState<Set<string>>(initialFilter?.colorFont || new Set())
   const [openCol, setOpenCol] = useState<string | null>(null)
   const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [searchFilter, setSearchFilter] = useState('')
@@ -210,8 +220,8 @@ export function SheetTable({
     const f = loadFilterCacheFromSession(sheetId)
     setQuery(f?.query || '')
     setFilters(f?.filters || {})
-    setColorFilter(f?.colorFilter || new Set())
-    setColorTarget(f?.colorTarget || 'bg')
+    setColorBg(f?.colorBg || new Set())
+    setColorFont(f?.colorFont || new Set())
     setScrollTop(f?.scrollTop || 0)
     const { undo, redo } = loadUndoRedoFromSession(sheetId)
     undoStackRef.current = undo
@@ -224,8 +234,8 @@ export function SheetTable({
   }, [sheetId])
 
   useEffect(() => {
-    saveFilterCache(sheetId, { query, filters, colorFilter, colorTarget, scrollTop })
-  }, [sheetId, query, filters, colorFilter, colorTarget, scrollTop])
+    saveFilterCache(sheetId, { query, filters, colorBg, colorFont, scrollTop })
+  }, [sheetId, query, filters, colorBg, colorFont, scrollTop])
 
   useEffect(() => {
     if (!boxRef.current) return
@@ -364,16 +374,12 @@ export function SheetTable({
     logHistory('ExcelRow', row.id, 'redo')
   }
 
-  function statusOf(row: Row) {
-    return String(row.data['col_status'] ?? '')
-  }
-
   function rowStatusOf(row: Row): string {
     const direct = String(row.data['col_status'] ?? '').trim()
-    if (direct === '✅' || direct === '❌' || direct === '🟢') return direct
+    if (STATUS_EMOJIS.has(direct)) return direct
     for (const c of cols) {
       const v = String(row.data[c.key] ?? '').trim()
-      if (v === '✅' || v === '❌' || v === '🟢') return v
+      if (STATUS_EMOJIS.has(v)) return v
     }
     return ''
   }
@@ -381,13 +387,14 @@ export function SheetTable({
   function rowStyle(row: Row): React.CSSProperties {
     const s = rowStatusOf(row)
     const base: React.CSSProperties = {}
-    if (s === '✅') base.backgroundColor = '#c6efce'
+    if (s === '✅') base.backgroundColor = STATUS_BG['✅']
     if (s === '❌') {
-      base.color = '#dc2626'
+      base.backgroundColor = STATUS_BG['❌']
+      base.color = STATUS_FONT['❌']
       base.fontWeight = 700
     }
     if (s === '🟢') {
-      base.color = '#1d4ed8'
+      base.color = STATUS_FONT['🟢']
       base.fontWeight = 600
     }
     if (flashRow === row.id) base.backgroundColor = '#fde68a'
@@ -431,21 +438,30 @@ export function SheetTable({
         if (!set.has(val)) return false
       }
     }
-    if (colorFilter.size > 0) {
+    if (colorBg.size > 0 || colorFont.size > 0) {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
-      const matchOne = (color: string) => {
+      const matchBg = (color: string) => {
         if (color === '__none__') {
-          if (openCol) return !st || !String(st?.[colorTarget] || '').trim()
-          return !Object.values(styles).some((x: any) => String(x?.[colorTarget] || '').trim())
+          if (openCol) return !st || !String(st?.bg || '').trim()
+          return !Object.values(styles).some((x: any) => String(x?.bg || '').trim())
         }
-        if (openCol) return String(st?.[colorTarget] || '').toUpperCase() === color.toUpperCase()
-        return Object.values(styles).some((x: any) => String(x?.[colorTarget] || '').toUpperCase() === color.toUpperCase())
+        if (openCol) return String(st?.bg || '').toUpperCase() === color.toUpperCase()
+        return Object.values(styles).some((x: any) => String(x?.bg || '').toUpperCase() === color.toUpperCase())
       }
-      if (!Array.from(colorFilter).some(matchOne)) return false
+      const matchFont = (color: string) => {
+        if (color === '__none__') {
+          if (openCol) return !st || !String(st?.font || '').trim()
+          return !Object.values(styles).some((x: any) => String(x?.font || '').trim())
+        }
+        if (openCol) return String(st?.font || '').toUpperCase() === color.toUpperCase()
+        return Object.values(styles).some((x: any) => String(x?.font || '').toUpperCase() === color.toUpperCase())
+      }
+      if (colorBg.size > 0 && !Array.from(colorBg).some(matchBg)) return false
+      if (colorFont.size > 0 && !Array.from(colorFont).some(matchFont)) return false
     }
     return true
-  }), [rows, query, filters, colorFilter, colorTarget, cols, openCol])
+  }), [rows, query, filters, colorBg, colorFont, cols, openCol])
 
   const blankRows: Row[] = useMemo(() => {
     return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
@@ -525,15 +541,18 @@ export function SheetTable({
     const row = rows.find(r => r.id === selectedRow)
     if (!row || row._blank) return alert('请选择已保存的行')
     if (!confirm('确定删除选中整行？')) return
+    const prevData = { ...row.data }
     const res = await fetch(`/api/rows/${row.id}`, { method: 'DELETE' })
-    if (res.ok) {
-      updateRows(rows.filter(r => r.id !== row.id))
-      setSelectedRow(null)
-      setSelectedCol(null)
-      setRangeSel(null)
-    } else {
+    if (!res.ok) {
       alert('删除失败')
+      return
     }
+    pushUndo({ rowId: row.id, prevData, nextData: null as any })
+    updateRows(rows.filter(r => r.id !== row.id))
+    setSelectedRow(null)
+    setSelectedCol(null)
+    setRangeSel(null)
+    logHistory('ExcelRow', row.id, 'delete-row')
   }
 
   async function persistCols(nextCols: Col[]) {
@@ -790,7 +809,8 @@ export function SheetTable({
 
   function clearAllFilters() {
     setFilters({})
-    setColorFilter(new Set())
+    setColorBg(new Set())
+    setColorFont(new Set())
     setQuery('')
     setSearchFilter('')
     setOpenCol(null)
@@ -981,8 +1001,8 @@ export function SheetTable({
         <button disabled={selectedRow == null} onClick={() => { const r = rows.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
         <button disabled={selectedRow == null} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
         <button onClick={() => openHistory()} className="border border-black rounded px-2 py-1">历史</button>
-        <button onClick={undo} className="border border-black rounded px-2 py-1">撤销</button>
-        <button onClick={redo} className="border border-black rounded px-2 py-1">恢复</button>
+        <button onClick={undo} className="border border-black rounded px-2 py-1" title="撤销">⟲</button>
+        <button onClick={redo} className="border border-black rounded px-2 py-1" title="恢复">⟳</button>
         <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
         <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
         {allSelected && <button onClick={clearAllRows} className="border border-black rounded px-2 py-1">清除全表内容</button>}
@@ -1154,20 +1174,48 @@ export function SheetTable({
                               </div>
                             )}
                             {tab === 'color' && (
-                              <div className="text-xs text-gray-700">
-                                <div className="flex gap-2 mb-2">
-                                  <button onClick={() => { setColorTarget('bg'); setColorFilter(new Set()) }} className={`border border-black rounded px-2 py-0.5 ${colorTarget === 'bg' ? 'bg-blue-600 text-white' : 'bg-white'}`}>按填充色</button>
-                                  <button onClick={() => { setColorTarget('font'); setColorFilter(new Set()) }} className={`border border-black rounded px-2 py-0.5 ${colorTarget === 'font' ? 'bg-blue-600 text-white' : 'bg-white'}`}>按字体色</button>
+                              <div className="text-xs text-gray-700 space-y-2">
+                                <div>
+                                  <div>按单元格背景颜色筛选：</div>
+                                  <div className="flex gap-2 mt-1 flex-wrap items-center">
+                                    <button
+                                      title="无填充/白"
+                                      onClick={() => setColorBg(cf => { const s = new Set(cf); if (s.has('__none__')) s.delete('__none__'); else s.add('__none__'); return s })}
+                                      className={`w-6 h-6 rounded-full border border-black bg-white flex items-center justify-center ${colorBg.has('__none__') ? 'ring-2 ring-blue-500' : ''}`}
+                                    >
+                                      <span className="block w-4 h-[1px] bg-black rotate-45" />
+                                    </button>
+                                    {columnColors.bg.map(col => (
+                                      <button
+                                        key={col}
+                                        onClick={() => setColorBg(cf => { const s = new Set(cf); if (s.has(col)) s.delete(col); else s.add(col); return s })}
+                                        className={`w-6 h-6 rounded-full border border-black ${colorBg.has(col) ? 'ring-2 ring-blue-500' : ''}`}
+                                        style={{ backgroundColor: col }}
+                                        title={col}
+                                      />
+                                    ))}
+                                  </div>
                                 </div>
-                                <div>当前列颜色（可多选）</div>
-                                <div className="flex gap-2 mt-1 flex-wrap items-center">
-                                  <button onClick={() => setColorFilter(new Set())} className={`border border-black rounded px-1 bg-white ${colorFilter.size === 0 ? 'ring-2 ring-blue-500' : ''}`}>全部</button>
-                                  {(colorTarget === 'bg' ? columnColors.hasNoneBg : columnColors.hasNoneFont) && (
-                                    <button onClick={() => setColorFilter(cf => { const s = new Set(cf); if (s.has('__none__')) s.delete('__none__'); else s.add('__none__'); return s })} className={`border border-black rounded px-1 bg-white ${colorFilter.has('__none__') ? 'ring-2 ring-blue-500' : ''}`}>无填充/白</button>
-                                  )}
-                                  {(colorTarget === 'bg' ? columnColors.bg : columnColors.font).map(col => (
-                                    <button key={col} onClick={() => setColorFilter(cf => { const s = new Set(cf); if (s.has(col)) s.delete(col); else s.add(col); return s })} className={`w-5 h-5 rounded border border-black ${colorFilter.has(col) ? 'ring-2 ring-blue-500' : ''}`} style={{ backgroundColor: col }} title={col} />
-                                  ))}
+                                <div>
+                                  <div>按文字颜色筛选：</div>
+                                  <div className="flex gap-2 mt-1 flex-wrap items-center">
+                                    <button
+                                      title="无字体色"
+                                      onClick={() => setColorFont(cf => { const s = new Set(cf); if (s.has('__none__')) s.delete('__none__'); else s.add('__none__'); return s })}
+                                      className={`w-6 h-6 rounded-full border border-black bg-white flex items-center justify-center font-bold ${colorFont.has('__none__') ? 'ring-2 ring-blue-500' : ''}`}
+                                    >
+                                      <span className="block w-4 h-[1px] bg-black rotate-45" />
+                                    </button>
+                                    {columnColors.font.map(col => (
+                                      <button
+                                        key={col}
+                                        onClick={() => setColorFont(cf => { const s = new Set(cf); if (s.has(col)) s.delete(col); else s.add(col); return s })}
+                                        className={`w-6 h-6 rounded-full border border-black bg-white flex items-center justify-center font-bold ${colorFont.has(col) ? 'ring-2 ring-blue-500' : ''}`}
+                                        style={{ color: col }}
+                                        title={col}
+                                      >A</button>
+                                    ))}
+                                  </div>
                                 </div>
                               </div>
                             )}
@@ -1185,7 +1233,7 @@ export function SheetTable({
               </thead>
             </table>
           </div>
-          <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth }}>
+          <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth, borderCollapse: 'collapse' }}>
             <colgroup>
               <col style={{ width: 48 }} />
               {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
@@ -1220,7 +1268,7 @@ export function SheetTable({
                       const isCellSel = selectedRow === r.id && selectedCol === c.key
                       const isColSel = selectedCol === c.key && selectedRow == null
                       const val = r.data[c.key]
-                      const isStatusCol = c.key === 'col_status'
+                      const isStatusCol = c.key === 'col_status' || STATUS_EMOJIS.has(String(val ?? '').trim())
                       const inRange = rangeSel && globalRowIdx >= Math.min(rangeSel.rowA, rangeSel.rowB) && globalRowIdx <= Math.max(rangeSel.rowA, rangeSel.rowB) && ci >= Math.min(rangeSel.colA, rangeSel.colB) && ci <= Math.max(rangeSel.colA, rangeSel.colB)
                       return (
                         <td

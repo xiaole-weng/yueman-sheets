@@ -45,8 +45,8 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-100 via-blue-50 to-indigo-100 p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-8">
         <div className="text-center mb-8">
-          <div className="w-12 h-12 mx-auto mb-3 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xl font-bold">Y</div>
-          <div className="text-2xl font-bold text-slate-800">阅满表格</div>
+          <img src="/icon.ico" alt="云端" className="w-14 h-14 mx-auto mb-3 rounded-xl object-contain" />
+          <div className="text-2xl font-bold text-slate-800">云端</div>
           <div className="text-sm text-slate-500 mt-1">登录后管理客户表格</div>
         </div>
 
