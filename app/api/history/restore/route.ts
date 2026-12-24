@@ -22,15 +22,6 @@ export async function POST(req: NextRequest) {
         data: r.data ?? {},
       })),
     })
-    await prisma.recordHistory.create({
-      data: {
-        tableName: 'ExcelSheet',
-        recordId: sheetId,
-        snapshot: { restoredFrom: hist.id } as any,
-        changedBy: user.id,
-        reason: 'restore-clear-all',
-      },
-    })
     return Response.json({ ok: true, restored: snap.clearedRows.length })
   }
 
@@ -45,13 +36,19 @@ export async function POST(req: NextRequest) {
   const current = await model.findUnique({ where: { id: Number(recordId) } })
   if (!current) return Response.json({ error: '记录不存在' }, { status: 404 })
 
-  const restoreData: any = snap?.data != null ? { data: snap.data } : {}
-  if (Object.keys(restoreData).length === 0) {
+  const candidate =
+    snap?.data ??
+    snap?.prevData ??
+    snap?.nextData ??
+    snap?.currentData ??
+    (snap && typeof snap === 'object' && ('col_status' in snap || 'col_0' in snap) ? snap : null)
+
+  if (!candidate || typeof candidate !== 'object') {
     return Response.json({ error: '该历史快照没有可恢复的数据' }, { status: 400 })
   }
-  if (tableName === 'ExcelRow') {
-    restoreData.version = (current.version ?? 1) + 1
-  }
+
+  const restoreData: any = { data: candidate }
+  if (tableName === 'ExcelRow') restoreData.version = (current.version ?? 1) + 1
 
   await prisma.recordHistory.create({
     data: {

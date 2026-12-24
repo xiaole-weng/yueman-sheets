@@ -4,6 +4,13 @@ import { PassThrough } from 'stream'
 import { prisma } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
+function toArgb(hex: string): string {
+  const s = String(hex || '').replace('#', '').toUpperCase()
+  if (s.length === 6) return 'FF' + s
+  if (s.length === 8) return s
+  return 'FF000000'
+}
+
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
@@ -15,11 +22,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
 
   const lower = file.fileName.toLowerCase()
-
-  // zip / 压缩包 / 非 xlsx 原样导出
   if (file.fileType === 'zip' || lower.endsWith('.zip')) {
-    const buf = Buffer.from(file.data || [])
-    return new Response(buf, {
+    return new Response(Buffer.from(file.data || []), {
       headers: {
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
@@ -39,19 +43,15 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   for (const s of file.sheets) {
     const ws = writer.addWorksheet(s.name)
-    const cols = s.columns as any[]
+    const cols = (s.columns as any[]) || []
     ws.addRow(cols.map(c => c.label)).commit()
 
-    // 写回列宽
     const colWidths = (s.colWidths as any) || {}
     cols.forEach((c, idx) => {
       const w = colWidths[c.key]
-      if (typeof w === 'number' && w > 0) {
-        ws.getColumn(idx + 1).width = w
-      }
+      if (typeof w === 'number' && w > 0) ws.getColumn(idx + 1).width = w
     })
 
-    // 写回合并单元格
     const merges = (s.merges as any) || []
     if (Array.isArray(merges)) {
       merges.forEach((ref: any) => {
@@ -61,7 +61,6 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
     const PAGE = 500
     let offset = 0
-    let rowNum = 1
     while (true) {
       const rows = await prisma.excelRow.findMany({
         where: { sheetId: s.id },
@@ -71,32 +70,22 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       })
       if (!rows.length) break
       for (const r of rows) {
-        rowNum++
         const data = (r.data as any) || {}
+        if (data.__deleted) continue
         const row = ws.addRow(cols.map(c => data[c.key] ?? ''))
-        // 写回字体色/填充色
         const styles = (data.__styles || {}) as Record<string, any>
         cols.forEach((c, idx) => {
           const st = styles[c.key]
           if (!st) return
           const cell = row.getCell(idx + 1)
-          if (st.font) {
-            cell.font = { ...(cell.font || {}), color: { argb: toArgb(st.font) } }
-          }
-          if (st.bg) {
-            cell.fill = {
-              type: 'pattern',
-              pattern: 'solid',
-              fgColor: { argb: toArgb(st.bg) },
-            }
-          }
+          if (st.font) cell.font = { ...(cell.font || {}), color: { argb: toArgb(st.font) } }
+          if (st.bg) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(st.bg) } }
         })
         row.commit()
       }
       offset += PAGE
     }
 
-    // 写回条件格式
     const conditions = (s.conditions as any) || []
     if (Array.isArray(conditions)) {
       conditions.forEach((cond: any) => {
@@ -104,10 +93,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
           const ref = String(cond.ref || '')
           const formulae = Array.isArray(cond.formulae) ? cond.formulae : []
           if (!ref || !formulae.length) return
-          const [start, end] = ref.split(':')
-          const range = end ? `${start}:${end}` : start
           ws.addConditionalFormatting({
-            ref: range,
+            ref,
             rules: [
               {
                 type: 'expression',
@@ -136,11 +123,4 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
     },
   })
-}
-
-function toArgb(hex: string): string {
-  const s = String(hex || '').replace('#', '').toUpperCase()
-  if (s.length === 6) return 'FF' + s
-  if (s.length === 8) return s
-  return 'FF000000'
 }

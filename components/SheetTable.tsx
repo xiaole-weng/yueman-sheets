@@ -3,7 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
-type UndoItem = { rowId: number; prevData: Record<string, any>; nextData: Record<string, any> }
+type UndoItem = {
+  rowId: number
+  prevData: Record<string, any>
+  nextData: Record<string, any>
+  prevVersion?: number
+  nextVersion?: number
+}
 type FilterState = {
   query: string
   filters: Record<string, Set<string>>
@@ -27,14 +33,6 @@ const redoCache = new Map<number, UndoItem[]>()
 const colsCache = new Map<number, Col[]>()
 
 const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
-const STATUS_BG: Record<string, string> = {
-  '✅': '#C6EFCE',
-  '❌': '#FFF2CC',
-}
-const STATUS_FONT: Record<string, string> = {
-  '❌': '#DC2626',
-  '🟢': '#1D4ED8',
-}
 
 function normalizeCols(input: any[]): Col[] {
   return (input || []).map((c: any) => ({
@@ -88,7 +86,7 @@ function parseClipboardText(text: string): string[][] {
   const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
   while (rows.length && rows[0].trim() === '') rows.shift()
   while (rows.length && rows[rows.length - 1].trim() === '') rows.pop()
-  return rows.map(r => r.split('\t'))
+  return rows.filter(r => r.trim() !== '').map(r => r.split('\t'))
 }
 
 function chunk<T>(arr: T[], size: number): T[][] {
@@ -308,20 +306,28 @@ export function SheetTable({
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
   }
 
+  function patchRow(row: Row, data: Record<string, any>) {
+    if (row._blank) return
+    fetch(`/api/rows/${row.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data, version: row.version }),
+    }).then(r => r.json()).then(d => {
+      if (d.row) {
+        updateRows(rows.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
+      }
+    })
+  }
+
   function saveCell(row: Row, key: string, value: any, recordUndo = true) {
     if (readOnly) return
     const prevData = { ...row.data }
     const next = { ...row, data: { ...row.data, [key]: value } }
     updateRows(rows.map(r => r.id === row.id ? next : r))
-    if (recordUndo) pushUndo({ rowId: row.id, prevData, nextData: { ...next.data } })
-    if (row._blank) return
-    fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: next.data, version: row.version }),
-    }).then(r => r.json()).then(d => {
-      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
-    })
+    if (recordUndo) {
+      pushUndo({ rowId: row.id, prevData, nextData: { ...next.data }, prevVersion: row.version })
+    }
+    patchRow(row, next.data)
   }
 
   async function logHistory(tableName: string, recordId: number, reason: string, snapshot?: any) {
@@ -343,14 +349,7 @@ export function SheetTable({
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
     const next = { ...row, data: item.prevData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
-    if (row._blank) return
-    fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: item.prevData, version: row.version }),
-    }).then(r => r.json()).then(d => {
-      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
-    })
+    patchRow(row, item.prevData)
     logHistory('ExcelRow', row.id, 'undo', { data: item.prevData })
   }
 
@@ -363,20 +362,15 @@ export function SheetTable({
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
     const next = { ...row, data: item.nextData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
-    if (row._blank) return
-    fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: item.nextData, version: row.version }),
-    }).then(r => r.json()).then(d => {
-      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? d.row : r))
-    })
+    patchRow(row, item.nextData)
     logHistory('ExcelRow', row.id, 'redo', { data: item.nextData })
   }
 
   function rowStatusOf(row: Row): string {
     const direct = String(row.data['col_status'] ?? '').trim()
     if (STATUS_EMOJIS.has(direct)) return direct
+    const statusCol = cols.find(c => c.key === 'col_status')
+    if (statusCol) return ''
     for (const c of cols) {
       const v = String(row.data[c.key] ?? '').trim()
       if (STATUS_EMOJIS.has(v)) return v
@@ -387,14 +381,13 @@ export function SheetTable({
   function rowStyle(row: Row): React.CSSProperties {
     const s = rowStatusOf(row)
     const base: React.CSSProperties = {}
-    if (s === '✅') base.backgroundColor = STATUS_BG['✅']
+    if (s === '✅') base.backgroundColor = '#c6efce'
     if (s === '❌') {
-      base.backgroundColor = STATUS_BG['❌']
-      base.color = STATUS_FONT['❌']
+      base.color = '#dc2626'
       base.fontWeight = 700
     }
     if (s === '🟢') {
-      base.color = STATUS_FONT['🟢']
+      base.color = '#1d4ed8'
       base.fontWeight = 600
     }
     if (flashRow === row.id) base.backgroundColor = '#fde68a'
@@ -402,6 +395,8 @@ export function SheetTable({
   }
 
   function cellStyle(row: Row, colKey: string): React.CSSProperties {
+    const s = rowStatusOf(row)
+    if (s) return {}
     const styles = (row.data.__styles || {}) as Record<string, any>
     const st = styles[colKey]
     const base: React.CSSProperties = {}
@@ -426,6 +421,7 @@ export function SheetTable({
   }, [rows, cols])
 
   const displayed = useMemo(() => rows.filter(r => {
+    if (r.data.__deleted) return false
     if (query && !cols.some(c => String(r.data[c.key] ?? '').includes(query))) return false
     for (const [k, set] of Object.entries(filters)) {
       if (set.size === 0) continue
@@ -441,32 +437,21 @@ export function SheetTable({
     if (colorBg.size > 0 || colorFont.size > 0) {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
-      const rs = rowStatusOf(r)
       const matchBg = (color: string) => {
         if (color === '__none__') {
-          const bg = openCol ? st?.bg : undefined
-          return !bg && !rs
+          if (openCol) return !st || !String(st?.bg || '').trim()
+          return !Object.values(styles).some((x: any) => String(x?.bg || '').trim())
         }
-        if (openCol) {
-          if (String(st?.bg || '').toUpperCase() === color.toUpperCase()) return true
-          if (STATUS_BG[rs] && STATUS_BG[rs].toUpperCase() === color.toUpperCase()) return true
-          return false
-        }
-        return Object.values(styles).some((x: any) => String(x?.bg || '').toUpperCase() === color.toUpperCase()) ||
-          Object.values(STATUS_BG).some(bg => bg.toUpperCase() === color.toUpperCase() && rs)
+        if (openCol) return String(st?.bg || '').toUpperCase() === color.toUpperCase()
+        return Object.values(styles).some((x: any) => String(x?.bg || '').toUpperCase() === color.toUpperCase())
       }
       const matchFont = (color: string) => {
         if (color === '__none__') {
-          const f = openCol ? st?.font : undefined
-          return !f && !rs
+          if (openCol) return !st || !String(st?.font || '').trim()
+          return !Object.values(styles).some((x: any) => String(x?.font || '').trim())
         }
-        if (openCol) {
-          if (String(st?.font || '').toUpperCase() === color.toUpperCase()) return true
-          if (STATUS_FONT[rs] && STATUS_FONT[rs].toUpperCase() === color.toUpperCase()) return true
-          return false
-        }
-        return Object.values(styles).some((x: any) => String(x?.font || '').toUpperCase() === color.toUpperCase()) ||
-          Object.values(STATUS_FONT).some(f => f.toUpperCase() === color.toUpperCase() && rs)
+        if (openCol) return String(st?.font || '').toUpperCase() === color.toUpperCase()
+        return Object.values(styles).some((x: any) => String(x?.font || '').toUpperCase() === color.toUpperCase())
       }
       if (colorBg.size > 0 && !Array.from(colorBg).some(matchBg)) return false
       if (colorFont.size > 0 && !Array.from(colorFont).some(matchFont)) return false
@@ -493,32 +478,22 @@ export function SheetTable({
   const columnColors = useMemo(() => {
     const bgSet = new Set<string>()
     const fontSet = new Set<string>()
-    let hasNoneBg = false
-    let hasNoneFont = false
     rows.forEach(r => {
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
-      const rs = rowStatusOf(r)
       const list = openCol ? [st] : Object.values(styles)
       list.forEach((s: any) => {
         if (s?.bg) bgSet.add(String(s.bg).toUpperCase())
-        else hasNoneBg = true
         if (s?.font) fontSet.add(String(s.font).toUpperCase())
-        else hasNoneFont = true
       })
-      if (rs) {
-        if (STATUS_BG[rs]) bgSet.add(STATUS_BG[rs].toUpperCase())
-        if (STATUS_FONT[rs]) fontSet.add(STATUS_FONT[rs].toUpperCase())
-      } else if (openCol && !st) {
-        hasNoneBg = true
-        hasNoneFont = true
-      }
+      const rs = rowStatusOf(r)
+      if (rs === '✅') bgSet.add('#C6EFCE')
+      if (rs === '❌') fontSet.add('#DC2626')
+      if (rs === '🟢') fontSet.add('#1D4ED8')
     })
     return {
       bg: Array.from(bgSet).sort(),
       font: Array.from(fontSet).sort(),
-      hasNoneBg,
-      hasNoneFont,
     }
   }, [rows, openCol])
 
@@ -528,9 +503,16 @@ export function SheetTable({
   }
 
   function calcSummary(c: Col) {
-    const raw = displayed.map(r => r.data[c.key])
-    const nums = raw.map(v => Number(v)).filter(n => !Number.isNaN(n) && String(n).trim() !== '')
-    const count = raw.filter(v => String(v ?? '').trim() !== '').length
+    const nums: number[] = []
+    let count = 0
+    displayed.forEach(r => {
+      const raw = r.data[c.key]
+      const s = String(raw ?? '').trim()
+      if (s === '') return
+      count++
+      const n = parseFloat(s.replace(/,/g, ''))
+      if (!Number.isNaN(n)) nums.push(n)
+    })
     const sum = nums.length ? nums.reduce((a, b) => a + b, 0) : null
     const avg = nums.length ? sum! / nums.length : null
     setSummary({ label: c.label, sum, avg, count })
@@ -561,13 +543,10 @@ export function SheetTable({
     if (!row || row._blank) return alert('请选择已保存的行')
     if (!confirm('确定删除选中整行？')) return
     const prevData = { ...row.data }
-    const res = await fetch(`/api/rows/${row.id}`, { method: 'DELETE' })
-    if (!res.ok) {
-      alert('删除失败')
-      return
-    }
-    pushUndo({ rowId: row.id, prevData, nextData: null as any })
-    updateRows(rows.filter(r => r.id !== row.id))
+    const nextData = { ...row.data, __deleted: true }
+    pushUndo({ rowId: row.id, prevData, nextData, prevVersion: row.version })
+    updateRows(rows.map(r => r.id === row.id ? { ...r, data: nextData } : r))
+    patchRow(row, nextData)
     setSelectedRow(null)
     setSelectedCol(null)
     setRangeSel(null)
@@ -654,13 +633,9 @@ export function SheetTable({
     const prevData = { ...row.data }
     const empty: Record<string, any> = {}
     cols.forEach(c => { empty[c.key] = '' })
-    pushUndo({ rowId: row.id, prevData, nextData: empty })
+    pushUndo({ rowId: row.id, prevData, nextData: empty, prevVersion: row.version })
     updateRows(rows.map(r => r.id === row.id ? { ...r, data: empty } : r))
-    await fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: empty, version: row.version }),
-    })
+    patchRow(row, empty)
     logHistory('ExcelRow', row.id, 'clear-row', { data: prevData })
   }
 
@@ -704,7 +679,7 @@ export function SheetTable({
       }
       updates.push({ row, nextData })
     }
-    pushUndo({ rowId: topRow.id, prevData: { ...topRow.data }, nextData: updates[0].nextData })
+    pushUndo({ rowId: topRow.id, prevData: { ...topRow.data }, nextData: updates[0].nextData, prevVersion: topRow.version })
     const nextRows = rows.map(r => {
       const u = updates.find(x => x.row.id === r.id)
       return u ? { ...r, data: u.nextData } : r
@@ -712,11 +687,7 @@ export function SheetTable({
     updateRows(nextRows)
     for (const u of updates) {
       if (u.row._blank) continue
-      await fetch(`/api/rows/${u.row.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data: u.nextData, version: u.row.version }),
-      })
+      patchRow(u.row, u.nextData)
     }
     logHistory('ExcelRow', topRow.id, 'merge', { merge: { r1, c1, r2, c2 } })
   }
@@ -734,13 +705,9 @@ export function SheetTable({
       if (m && m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2) {
         const nextData = { ...row.data }
         delete nextData.__merge
-        pushUndo({ rowId: row.id, prevData: { ...row.data }, nextData })
+        pushUndo({ rowId: row.id, prevData: { ...row.data }, nextData, prevVersion: row.version })
         updateRows(rows.map(r => r.id === row.id ? { ...r, data: nextData } : r))
-        await fetch(`/api/rows/${row.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data: nextData, version: row.version }),
-        })
+        patchRow(row, nextData)
         logHistory('ExcelRow', row.id, 'unmerge', { merge: m })
       }
     }
