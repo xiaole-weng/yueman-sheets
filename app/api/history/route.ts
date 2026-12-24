@@ -6,7 +6,7 @@ export async function GET(req: NextRequest) {
   await requireUser()
   const table = req.nextUrl.searchParams.get('table') || 'ExcelRow'
   const recordId = Number(req.nextUrl.searchParams.get('recordId'))
-  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 500), 1000)
+  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 1000), 2000)
   if (!Number.isFinite(recordId) || recordId <= 0) return Response.json({ list: [] })
   const list = await prisma.recordHistory.findMany({
     where: { tableName: table, recordId },

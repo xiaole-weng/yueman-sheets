@@ -3,13 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
-type UndoItem = {
-  rowId: number
-  prevData: Record<string, any>
-  nextData: Record<string, any>
-  prevVersion?: number
-  nextVersion?: number
-}
+type UndoItem = { rowId: number; prevData: Record<string, any>; nextData: Record<string, any> }
 type FilterState = {
   query: string
   filters: Record<string, Set<string>>
@@ -86,7 +80,7 @@ function parseClipboardText(text: string): string[][] {
   const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
   while (rows.length && rows[0].trim() === '') rows.shift()
   while (rows.length && rows[rows.length - 1].trim() === '') rows.pop()
-  return rows.filter(r => r.trim() !== '').map(r => r.split('\t'))
+  return rows.map(r => r.split('\t')).filter(r => r.some(c => c.trim() !== ''))
 }
 
 function chunk<T>(arr: T[], size: number): T[][] {
@@ -306,28 +300,20 @@ export function SheetTable({
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
   }
 
-  function patchRow(row: Row, data: Record<string, any>) {
-    if (row._blank) return
-    fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data, version: row.version }),
-    }).then(r => r.json()).then(d => {
-      if (d.row) {
-        updateRows(rows.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
-      }
-    })
-  }
-
   function saveCell(row: Row, key: string, value: any, recordUndo = true) {
     if (readOnly) return
     const prevData = { ...row.data }
     const next = { ...row, data: { ...row.data, [key]: value } }
     updateRows(rows.map(r => r.id === row.id ? next : r))
-    if (recordUndo) {
-      pushUndo({ rowId: row.id, prevData, nextData: { ...next.data }, prevVersion: row.version })
-    }
-    patchRow(row, next.data)
+    if (recordUndo) pushUndo({ rowId: row.id, prevData, nextData: { ...next.data } })
+    if (row._blank) return
+    fetch(`/api/rows/${row.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: next.data, version: row.version }),
+    }).then(r => r.json()).then(d => {
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
+    })
   }
 
   async function logHistory(tableName: string, recordId: number, reason: string, snapshot?: any) {
@@ -349,7 +335,15 @@ export function SheetTable({
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
     const next = { ...row, data: item.prevData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
-    patchRow(row, item.prevData)
+    if (!row._blank) {
+      fetch(`/api/rows/${row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: item.prevData, version: row.version }),
+      }).then(r => r.json()).then(d => {
+        if (d.row) updateRows(rows.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
+      })
+    }
     logHistory('ExcelRow', row.id, 'undo', { data: item.prevData })
   }
 
@@ -362,15 +356,21 @@ export function SheetTable({
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
     const next = { ...row, data: item.nextData }
     updateRows(rows.map(r => r.id === row.id ? next : r))
-    patchRow(row, item.nextData)
+    if (!row._blank) {
+      fetch(`/api/rows/${row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: item.nextData, version: row.version }),
+      }).then(r => r.json()).then(d => {
+        if (d.row) updateRows(rows.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
+      })
+    }
     logHistory('ExcelRow', row.id, 'redo', { data: item.nextData })
   }
 
   function rowStatusOf(row: Row): string {
     const direct = String(row.data['col_status'] ?? '').trim()
     if (STATUS_EMOJIS.has(direct)) return direct
-    const statusCol = cols.find(c => c.key === 'col_status')
-    if (statusCol) return ''
     for (const c of cols) {
       const v = String(row.data[c.key] ?? '').trim()
       if (STATUS_EMOJIS.has(v)) return v
@@ -414,7 +414,10 @@ export function SheetTable({
     const map: Record<string, string[]> = {}
     cols.forEach(c => {
       const set = new Set<string>()
-      rows.forEach(r => set.add(String(r.data[c.key] ?? '')))
+      rows.forEach(r => {
+        if (r.data.__deleted) return
+        set.add(String(r.data[c.key] ?? ''))
+      })
       map[c.key] = Array.from(set).sort()
     })
     return map
@@ -479,6 +482,7 @@ export function SheetTable({
     const bgSet = new Set<string>()
     const fontSet = new Set<string>()
     rows.forEach(r => {
+      if (r.data.__deleted) return
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
       const list = openCol ? [st] : Object.values(styles)
@@ -486,10 +490,6 @@ export function SheetTable({
         if (s?.bg) bgSet.add(String(s.bg).toUpperCase())
         if (s?.font) fontSet.add(String(s.font).toUpperCase())
       })
-      const rs = rowStatusOf(r)
-      if (rs === '✅') bgSet.add('#C6EFCE')
-      if (rs === '❌') fontSet.add('#DC2626')
-      if (rs === '🟢') fontSet.add('#1D4ED8')
     })
     return {
       bg: Array.from(bgSet).sort(),
@@ -504,17 +504,16 @@ export function SheetTable({
 
   function calcSummary(c: Col) {
     const nums: number[] = []
-    let count = 0
     displayed.forEach(r => {
       const raw = r.data[c.key]
       const s = String(raw ?? '').trim()
-      if (s === '') return
-      count++
-      const n = parseFloat(s.replace(/,/g, ''))
+      if (s === '' || STATUS_EMOJIS.has(s)) return
+      const n = Number(s)
       if (!Number.isNaN(n)) nums.push(n)
     })
-    const sum = nums.length ? nums.reduce((a, b) => a + b, 0) : null
-    const avg = nums.length ? sum! / nums.length : null
+    const count = nums.length
+    const sum = count ? nums.reduce((a, b) => a + b, 0) : null
+    const avg = count ? sum! / count : null
     setSummary({ label: c.label, sum, avg, count })
   }
 
@@ -544,9 +543,15 @@ export function SheetTable({
     if (!confirm('确定删除选中整行？')) return
     const prevData = { ...row.data }
     const nextData = { ...row.data, __deleted: true }
-    pushUndo({ rowId: row.id, prevData, nextData, prevVersion: row.version })
+    pushUndo({ rowId: row.id, prevData, nextData })
     updateRows(rows.map(r => r.id === row.id ? { ...r, data: nextData } : r))
-    patchRow(row, nextData)
+    if (!row._blank) {
+      fetch(`/api/rows/${row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: nextData, version: row.version }),
+      })
+    }
     setSelectedRow(null)
     setSelectedCol(null)
     setRangeSel(null)
@@ -633,9 +638,15 @@ export function SheetTable({
     const prevData = { ...row.data }
     const empty: Record<string, any> = {}
     cols.forEach(c => { empty[c.key] = '' })
-    pushUndo({ rowId: row.id, prevData, nextData: empty, prevVersion: row.version })
+    pushUndo({ rowId: row.id, prevData, nextData: empty })
     updateRows(rows.map(r => r.id === row.id ? { ...r, data: empty } : r))
-    patchRow(row, empty)
+    fetch(`/api/rows/${row.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: empty, version: row.version }),
+    }).then(r => r.json()).then(d => {
+      if (d.row) updateRows(rows.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
+    })
     logHistory('ExcelRow', row.id, 'clear-row', { data: prevData })
   }
 
@@ -679,7 +690,7 @@ export function SheetTable({
       }
       updates.push({ row, nextData })
     }
-    pushUndo({ rowId: topRow.id, prevData: { ...topRow.data }, nextData: updates[0].nextData, prevVersion: topRow.version })
+    pushUndo({ rowId: topRow.id, prevData: { ...topRow.data }, nextData: updates[0].nextData })
     const nextRows = rows.map(r => {
       const u = updates.find(x => x.row.id === r.id)
       return u ? { ...r, data: u.nextData } : r
@@ -687,7 +698,11 @@ export function SheetTable({
     updateRows(nextRows)
     for (const u of updates) {
       if (u.row._blank) continue
-      patchRow(u.row, u.nextData)
+      fetch(`/api/rows/${u.row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: u.nextData, version: u.row.version }),
+      })
     }
     logHistory('ExcelRow', topRow.id, 'merge', { merge: { r1, c1, r2, c2 } })
   }
@@ -705,9 +720,13 @@ export function SheetTable({
       if (m && m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2) {
         const nextData = { ...row.data }
         delete nextData.__merge
-        pushUndo({ rowId: row.id, prevData: { ...row.data }, nextData, prevVersion: row.version })
+        pushUndo({ rowId: row.id, prevData: { ...row.data }, nextData })
         updateRows(rows.map(r => r.id === row.id ? { ...r, data: nextData } : r))
-        patchRow(row, nextData)
+        fetch(`/api/rows/${row.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: nextData, version: row.version }),
+        })
         logHistory('ExcelRow', row.id, 'unmerge', { merge: m })
       }
     }
@@ -778,6 +797,7 @@ export function SheetTable({
     if (!openCol) return {}
     const map: Record<number, Record<number, Record<number, number>>> = {}
     rows.forEach(r => {
+      if (r.data.__deleted) return
       const p = parseDate(String(r.data[openCol] ?? ''))
       if (!p) return
       map[p.y] = map[p.y] || {}
@@ -854,11 +874,11 @@ export function SheetTable({
     const row = rows.find(r => r.id === selectedRow)
     if (!row) return
     if (selectedCol) {
-      const val = String(row.data[selectedCol] ?? '')
+      const val = String(row.data[selectedCol] ?? '').replace(/[\r\n]+/g, ' ')
       copiedRef.current = { rows: [[val]], startRow: selectedRow, startCol: cols.findIndex(c => c.key === selectedCol) }
       navigator.clipboard?.writeText(val).catch(() => {})
     } else {
-      const cells = cols.map(c => String(row.data[c.key] ?? ''))
+      const cells = cols.map(c => String(row.data[c.key] ?? '').replace(/[\r\n]+/g, ' '))
       const line = cells.join('\t').replace(/[\r\n]+$/, '')
       copiedRef.current = { rows: [cells], startRow: selectedRow, startCol: 0 }
       navigator.clipboard?.writeText(line).catch(() => {})
@@ -1239,7 +1259,12 @@ export function SheetTable({
               <col style={{ width: 48 }} />
               {cols.map(c => <col key={c.key} style={{ width: c.width || 100 }} />)}
             </colgroup>
-            <tbody style={{ transform: `translateY(${start * ROW_H}px)` }}>
+            <tbody>
+              {start > 0 && (
+                <tr style={{ height: start * ROW_H }}>
+                  <td colSpan={cols.length + 1} style={{ border: '1px solid #000', padding: 0 }} />
+                </tr>
+              )}
               {visible.map((r, i) => {
                 const isRowSel = selectedRow === r.id && selectedCol == null
                 const globalRowIdx = start + i
@@ -1349,6 +1374,11 @@ export function SheetTable({
                   </tr>
                 )
               })}
+              {end < allRows.length - 1 && (
+                <tr style={{ height: (allRows.length - end - 1) * ROW_H }}>
+                  <td colSpan={cols.length + 1} style={{ border: '1px solid #000', padding: 0 }} />
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

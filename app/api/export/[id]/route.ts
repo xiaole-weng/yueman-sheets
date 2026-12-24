@@ -61,6 +61,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
     const PAGE = 500
     let offset = 0
+    let outRow = 1
     while (true) {
       const rows = await prisma.excelRow.findMany({
         where: { sheetId: s.id },
@@ -72,6 +73,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       for (const r of rows) {
         const data = (r.data as any) || {}
         if (data.__deleted) continue
+        outRow++
         const row = ws.addRow(cols.map(c => data[c.key] ?? ''))
         const styles = (data.__styles || {}) as Record<string, any>
         cols.forEach((c, idx) => {
