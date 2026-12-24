@@ -195,6 +195,7 @@ export function SheetTable({
   const [scrollTop, setScrollTop] = useState(initialFilter?.scrollTop || 0)
   const [viewH, setViewH] = useState(600)
   const [selectedRow, setSelectedRow] = useState<number | null>(null)
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set())
   const [selectedCol, setSelectedCol] = useState<string | null>(null)
   const [rangeSel, setRangeSel] = useState<RangeSel | null>(null)
   const [editingCol, setEditingCol] = useState<string | null>(null)
@@ -238,11 +239,13 @@ export function SheetTable({
     undoStackRef.current = undo
     redoStackRef.current = redo
     setSelectedRow(null)
+    setSelectedRows(new Set())
     setSelectedCol(null)
     setRangeSel(null)
     setAllSelected(false)
     setEditingCell(null)
     setSortCol(null)
+    setSortDir('asc')
   }, [sheetId])
 
   useEffect(() => {
@@ -411,7 +414,7 @@ export function SheetTable({
     cols.forEach(c => {
       const set = new Set<string>()
       rows.forEach(r => {
-        if (r.data.__deleted) return
+        if (r.data.__deleted || r.data.__summary || r.data.__empty) return
         set.add(String(r.data[c.key] ?? ''))
       })
       map[c.key] = Array.from(set).sort()
@@ -421,7 +424,7 @@ export function SheetTable({
 
   const displayed = useMemo(() => {
     let list = rows.filter(r => {
-      if (r.data.__deleted) return false
+      if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
       if (query && !cols.some(c => String(r.data[c.key] ?? '').includes(query))) return false
       for (const [k, set] of Object.entries(filters)) {
         if (set.size === 0) continue
@@ -486,7 +489,7 @@ export function SheetTable({
     const bgSet = new Set<string>()
     const fontSet = new Set<string>()
     rows.forEach(r => {
-      if (r.data.__deleted) return
+      if (r.data.__deleted || r.data.__summary || r.data.__empty) return
       const styles = (r.data.__styles || {}) as Record<string, any>
       const st = openCol ? styles[openCol] : undefined
       const list = openCol ? [st] : Object.values(styles)
@@ -546,7 +549,9 @@ export function SheetTable({
         const r = allRows[i]
         if (r && !r._blank) targetIds.add(r.id)
       }
-    } else if (selectedRow != null) {
+    }
+    selectedRows.forEach(id => targetIds.add(id))
+    if (selectedRow != null && !selectedRows.size && !rangeSel) {
       const r = rowsRef.current.find(x => x.id === selectedRow)
       if (r && !r._blank) targetIds.add(r.id)
     }
@@ -563,6 +568,7 @@ export function SheetTable({
       })
     }
     setSelectedRow(null)
+    setSelectedRows(new Set())
     setSelectedCol(null)
     setRangeSel(null)
   }
@@ -574,7 +580,6 @@ export function SheetTable({
     const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
-    const affected = new Set<number>()
     const updates: Array<{ id: number; data: Record<string, any> }> = []
     pushUndoSnapshot(rowsRef.current)
     const nextRows = rowsRef.current.map(r => {
@@ -585,7 +590,6 @@ export function SheetTable({
         const col = cols[ci]
         if (col) data[col.key] = ''
       }
-      affected.add(r.id)
       if (!r._blank) updates.push({ id: r.id, data })
       return { ...r, data }
     })
@@ -701,9 +705,9 @@ export function SheetTable({
         const r = allRows[i]
         if (r && !r._blank) targetIds.add(r.id)
       }
-    } else if (selectedRow != null) {
-      targetIds.add(selectedRow)
     }
+    selectedRows.forEach(id => targetIds.add(id))
+    if (selectedRow != null) targetIds.add(selectedRow)
     if (!targetIds.size) return
     pushUndoSnapshot(rowsRef.current)
     const targetCols = rangeSel
@@ -737,12 +741,12 @@ export function SheetTable({
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
     if (r1 === r2 && c1 === c2) return alert('请先拖选多个单元格')
-    const topRow = displayed[r1]
+    const topRow = allRows[r1]
     if (!topRow) return
     const mergedText: string[] = []
     const updates: { row: Row; nextData: Record<string, any> }[] = []
     for (let ri = r1; ri <= r2; ri++) {
-      const row = displayed[ri]
+      const row = allRows[ri]
       if (!row) continue
       const nextData = { ...row.data }
       for (let ci = c1; ci <= c2; ci++) {
@@ -783,7 +787,7 @@ export function SheetTable({
     pushUndoSnapshot(rowsRef.current)
     const updates: Array<{ id: number; data: Record<string, any> }> = []
     const nextRows = rowsRef.current.map(r => {
-      const idx = displayed.findIndex(d => d.id === r.id)
+      const idx = allRows.findIndex(d => d.id === r.id)
       if (idx < r1 || idx > r2) return r
       const m = r.data.__merge
       if (m && m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2) {
@@ -869,7 +873,7 @@ export function SheetTable({
     if (!openCol) return {}
     const map: Record<number, Record<number, Record<number, number>>> = {}
     rows.forEach(r => {
-      if (r.data.__deleted) return
+      if (r.data.__deleted || r.data.__summary || r.data.__empty) return
       const p = parseDate(String(r.data[openCol] ?? ''))
       if (!p) return
       map[p.y] = map[p.y] || {}
@@ -906,6 +910,8 @@ export function SheetTable({
     setQuery('')
     setSearchFilter('')
     setOpenCol(null)
+    setSortCol(null)
+    setSortDir('asc')
   }
 
   function startCellEdit(row: Row, colKey: string) {
@@ -1104,8 +1110,8 @@ export function SheetTable({
             <button onClick={unmergeCells} className="border border-black rounded px-2 py-1">取消合并</button>
           </>
         )}
-        <button disabled={selectedRow == null} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
-        <button disabled={selectedRow == null && !rangeSel} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
+        <button disabled={selectedRow == null && selectedRows.size === 0} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
+        <button disabled={selectedRow == null && selectedRows.size === 0 && !rangeSel} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
         <button onClick={() => openHistory()} className="border border-black rounded px-2 py-1">历史</button>
         <button onClick={undo} className="border border-black rounded px-2 py-1" title="撤销">⟲</button>
         <button onClick={redo} className="border border-black rounded px-2 py-1" title="恢复">⟳</button>
@@ -1165,7 +1171,7 @@ export function SheetTable({
                   <th
                     style={{ backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
                     className={`p-2 text-left cursor-pointer ${allSelected ? redWhole : ''}`}
-                    onClick={(e) => { e.stopPropagation(); setAllSelected(v => !v); setSelectedRow(null); setSelectedCol(null); setRangeSel(null) }}
+                    onClick={(e) => { e.stopPropagation(); setAllSelected(v => !v); setSelectedRow(null); setSelectedRows(new Set()); setSelectedCol(null); setRangeSel(null) }}
                   >#</th>
                   {cols.map((c) => {
                     const isColSel = selectedCol === c.key && selectedRow == null
@@ -1174,7 +1180,7 @@ export function SheetTable({
                         key={c.key}
                         style={{ backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
                         className={`p-2 text-left relative align-top ${isColSel ? orangeBox : ''}`}
-                        onClick={() => { setSelectedCol(c.key); setSelectedRow(null); setAllSelected(false); calcSummary(c) }}
+                        onClick={() => { setSelectedCol(c.key); setSelectedRow(null); setSelectedRows(new Set()); setAllSelected(false); calcSummary(c) }}
                       >
                         <div className="flex items-start justify-between gap-1">
                           {editingCol === c.key ? (
@@ -1201,29 +1207,19 @@ export function SheetTable({
                           ) : (
                             <span onDoubleClick={e => { e.stopPropagation(); setEditingCol(c.key) }} className="whitespace-normal break-words leading-tight">{c.label}</span>
                           )}
-                          <div className="flex items-center gap-1">
-                            <button
-                              onClick={e => {
-                                e.stopPropagation()
-                                if (sortCol === c.key) {
-                                  if (sortDir === 'asc') setSortDir('desc')
-                                  else { setSortCol(null); setSortDir('asc') }
-                                } else { setSortCol(c.key); setSortDir('asc') }
-                              }}
-                              className="text-xs text-black bg-white border border-black rounded px-1 shrink-0"
-                              title="排序"
-                            >
-                              {sortCol === c.key ? (sortDir === 'asc' ? '↑' : '↓') : '↕'}
-                            </button>
-                            <button
-                              onClick={e => { e.stopPropagation(); setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter('') }}
-                              className="text-xs text-black bg-white border border-black rounded px-1 shrink-0"
-                            >▼</button>
-                          </div>
+                          <button
+                            onClick={e => { e.stopPropagation(); setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter('') }}
+                            className="text-xs text-black bg-white border border-black rounded px-1 shrink-0"
+                          >▼</button>
                         </div>
                         <div onMouseDown={e => startResize(c.key, e)} className="absolute right-0 top-0 h-full w-1 cursor-col-resize" />
                         {openCol === c.key && (
                           <div className="sheet-filter-panel absolute left-0 top-full z-50 bg-white text-black border border-black rounded shadow p-2 w-72 max-h-96 overflow-auto">
+                            <div className="flex gap-2 text-xs border-b border-black pb-1 mb-2">
+                              <button onClick={() => setSortCol(c.key)} className="text-blue-600">升序</button>
+                              <button onClick={() => setSortDir('desc')} className="text-blue-600">降序</button>
+                              <button onClick={() => { setSortCol(null); setSortDir('asc') }} className="text-blue-600">颜色排序</button>
+                            </div>
                             <div className="flex gap-2 text-xs border-b border-black pb-1 mb-2">
                               <button onClick={() => setTab('values')} className={tab === 'values' ? 'text-blue-600' : ''}>按内容</button>
                               <button onClick={() => setTab('color')} className={tab === 'color' ? 'text-blue-600' : ''}>按颜色</button>
@@ -1371,7 +1367,7 @@ export function SheetTable({
                 </tr>
               )}
               {visible.map((r, i) => {
-                const isRowSel = selectedRow === r.id && selectedCol == null
+                const isRowSel = (selectedRow === r.id && selectedCol == null) || selectedRows.has(r.id)
                 const globalRowIdx = start + i
                 return (
                   <tr
@@ -1383,7 +1379,26 @@ export function SheetTable({
                       tabIndex={0}
                       onMouseDown={(e) => {
                         e.stopPropagation()
-                        setSelectedRow(r.id)
+                        if (e.ctrlKey || e.metaKey) {
+                          setSelectedRows(prev => {
+                            const s = new Set(prev)
+                            if (s.has(r.id)) s.delete(r.id); else s.add(r.id)
+                            return s
+                          })
+                        } else if (e.shiftKey && selectedRow != null) {
+                          const a = allRows.findIndex(x => x.id === selectedRow)
+                          const b = allRows.findIndex(x => x.id === r.id)
+                          const [lo, hi] = a < b ? [a, b] : [b, a]
+                          const s = new Set<number>()
+                          for (let k = lo; k <= hi; k++) {
+                            const rr = allRows[k]
+                            if (rr && !rr._blank) s.add(rr.id)
+                          }
+                          setSelectedRows(s)
+                        } else {
+                          setSelectedRows(new Set([r.id]))
+                          setSelectedRow(r.id)
+                        }
                         setSelectedCol(null)
                         setRangeSel(null)
                         setAllSelected(false)
