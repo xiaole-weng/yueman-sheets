@@ -25,6 +25,23 @@ export async function POST(req: NextRequest) {
     return Response.json({ ok: true, restored: snap.clearedRows.length })
   }
 
+  // 批量 changes 快照恢复（edit-cell / paste / delete-rows / clear-cells / merge / color）
+  if (tableName === 'ExcelSheet' && Array.isArray(snap?.changes)) {
+    const restored: number[] = []
+    await prisma.$transaction(
+      snap.changes.map((c: any) => {
+        if (!c?.id) return null
+        const data = c.prevData ?? c.nextData ?? {}
+        restored.push(Number(c.id))
+        return prisma.excelRow.update({
+          where: { id: Number(c.id) },
+          data: { data, version: { increment: 1 } },
+        })
+      }).filter(Boolean) as any[]
+    )
+    return Response.json({ ok: true, restored: restored.length })
+  }
+
   const modelMap: Record<string, any> = {
     ExcelRow: prisma.excelRow,
     ExcelSheet: prisma.excelSheet,
