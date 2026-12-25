@@ -201,7 +201,6 @@ export function SheetTable({
   const [editingCol, setEditingCol] = useState<string | null>(null)
   const [editingCell, setEditingCell] = useState<{ rowId: number; colKey: string } | null>(null)
   const [editValue, setEditValue] = useState('')
-  const [flashRow, setFlashRow] = useState<number | null>(null)
   const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
   const [allSelected, setAllSelected] = useState(false)
   const [history, setHistory] = useState<any[]>([])
@@ -217,6 +216,7 @@ export function SheetTable({
   const copiedRef = useRef<{ rows: string[][]; startRow: number; startCol: number } | null>(null)
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
+  const draggingStartRef = useRef<{ row: number; col: number } | null>(null)
 
   rowsRef.current = rows
 
@@ -291,6 +291,7 @@ export function SheetTable({
       }
       setRows(all)
       rowsCache.set(sheetId, all)
+      rowsRef.current = all
     } finally {
       setLoading(false)
     }
@@ -317,9 +318,10 @@ export function SheetTable({
     rowsRef.current = next
   }
 
+  // 修复 4：不再对整表做 JSON 深拷贝，直接存引用数组快照
   function pushUndoSnapshot(snapshot: Row[]) {
-    undoStackRef.current.push({ rows: JSON.parse(JSON.stringify(snapshot)) })
-    if (undoStackRef.current.length > 100) undoStackRef.current.shift()
+    undoStackRef.current.push({ rows: snapshot })
+    if (undoStackRef.current.length > 50) undoStackRef.current.shift()
     redoStackRef.current = []
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
   }
@@ -328,19 +330,17 @@ export function SheetTable({
     const payload = snapshot
       .filter(r => !r._blank && r.id > 0)
       .map(r => ({ id: r.id, data: r.data }))
-    for (const batch of chunk(payload, 200)) {
-      await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch }),
-      })
-    }
+    const batches = chunk(payload, 500)
+    await Promise.all(batches.map(batch => fetch('/api/rows/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId, rows: batch }),
+    })))
   }
 
   async function saveCell(row: Row, key: string, value: any) {
     if (readOnly) return
     const prevSnapshot = rowsRef.current
-    const prevData = { ...row.data }
     const next = { ...row, data: { ...row.data, [key]: value } }
     pushUndoSnapshot(prevSnapshot)
     updateRows(prevSnapshot.map(r => r.id === row.id ? next : r))
@@ -352,13 +352,12 @@ export function SheetTable({
     }).then(r => r.json()).then(d => {
       if (d.row) updateRows(rowsRef.current.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
     }).catch(() => {})
-    void prevData
   }
 
   async function undo() {
     const item = undoStackRef.current.pop()
     if (!item) return alert('没有可撤销的操作')
-    redoStackRef.current.push({ rows: JSON.parse(JSON.stringify(rowsRef.current)) })
+    redoStackRef.current.push({ rows: rowsRef.current })
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
     updateRows(item.rows)
     await persistRowsSnapshot(item.rows)
@@ -367,7 +366,7 @@ export function SheetTable({
   async function redo() {
     const item = redoStackRef.current.pop()
     if (!item) return alert('没有可恢复的操作')
-    undoStackRef.current.push({ rows: JSON.parse(JSON.stringify(rowsRef.current)) })
+    undoStackRef.current.push({ rows: rowsRef.current })
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
     updateRows(item.rows)
     await persistRowsSnapshot(item.rows)
@@ -389,7 +388,6 @@ export function SheetTable({
     if (s === '✅') base.backgroundColor = '#c6efce'
     if (s === '❌') { base.color = '#dc2626'; base.fontWeight = 700 }
     if (s === '🟢') { base.color = '#1d4ed8'; base.fontWeight = 600 }
-    if (flashRow === row.id) base.backgroundColor = '#fde68a'
     return base
   }
 
@@ -438,12 +436,12 @@ export function SheetTable({
         const styles = (r.data.__styles || {}) as Record<string, any>
         const st = openCol ? styles[openCol] : undefined
         const matchBg = (color: string) => {
-          const target = color === '__none__' ? '__none__' : color.toUpperCase()
+          const target = color === '__none__' ? '__none__' : normColor(color)
           if (openCol) return normColor(st?.bg) === target
           return Object.values(styles).some((x: any) => normColor(x?.bg) === target)
         }
         const matchFont = (color: string) => {
-          const target = color === '__none__' ? '__none__' : color.toUpperCase()
+          const target = color === '__none__' ? '__none__' : normColor(color)
           if (openCol) return normColor(st?.font) === target
           return Object.values(styles).some((x: any) => normColor(x?.font) === target)
         }
@@ -485,6 +483,7 @@ export function SheetTable({
   const end = Math.min(allRows.length - 1, Math.ceil((scrollTop + viewH) / ROW_H) + 8)
   const visible = allRows.slice(start, end + 1)
 
+  // 修复 1：只收集实际有值的颜色，"无填充/白"由固定按钮写 __none__
   const columnColors = useMemo(() => {
     const bgSet = new Set<string>()
     const fontSet = new Set<string>()
@@ -496,19 +495,12 @@ export function SheetTable({
       list.forEach((s: any) => {
         const bg = normColor(s?.bg)
         const ft = normColor(s?.font)
-        if (bg === '__none__') bgSet.add('#FFFFFF')
-        else if (bg) bgSet.add(bg)
-        if (ft === '__none__') fontSet.add('#000000')
-        else if (ft) fontSet.add(ft)
+        if (bg && bg !== '__none__') bgSet.add(bg)
+        if (ft && ft !== '__none__') fontSet.add(ft)
       })
     })
     return { bg: Array.from(bgSet).sort(), font: Array.from(fontSet).sort() }
   }, [rows, openCol])
-
-  function flash(id: number) {
-    setFlashRow(id)
-    setTimeout(() => setFlashRow(null), 1200)
-  }
 
   function calcSummary(c: Col) {
     const nums: number[] = []
@@ -565,7 +557,7 @@ export function SheetTable({
     pushUndoSnapshot(rowsRef.current)
     const next = rowsRef.current.map(r => targetIds.has(r.id) ? { ...r, data: { ...r.data, __deleted: true } } : r)
     updateRows(next)
-    for (const batch of chunk(Array.from(targetIds), 200)) {
+    for (const batch of chunk(Array.from(targetIds), 500)) {
       await fetch('/api/rows/clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -578,18 +570,22 @@ export function SheetTable({
     setRangeSel(null)
   }
 
+  // 修复 2：用 allRows 下标
   async function clearSelectionCells() {
-    if (readOnly) return
-    if (!rangeSel) return
+    if (readOnly || !rangeSel) return
     const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
     const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
     const updates: Array<{ id: number; data: Record<string, any> }> = []
     pushUndoSnapshot(rowsRef.current)
+    const targetIds = new Set<number>()
+    for (let ri = r1; ri <= r2; ri++) {
+      const r = allRows[ri]
+      if (r && !r._blank) targetIds.add(r.id)
+    }
     const nextRows = rowsRef.current.map(r => {
-      const idx = displayed.findIndex(d => d.id === r.id)
-      if (idx < 0 || idx < r1 || idx > r2) return r
+      if (!targetIds.has(r.id)) return r
       const data = { ...r.data }
       for (let ci = c1; ci <= c2; ci++) {
         const col = cols[ci]
@@ -600,7 +596,7 @@ export function SheetTable({
     })
     updateRows(nextRows)
     if (updates.length) {
-      for (const batch of chunk(updates, 200)) {
+      for (const batch of chunk(updates, 500)) {
         await fetch('/api/rows/batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -730,7 +726,7 @@ export function SheetTable({
       return { ...r, data }
     })
     updateRows(nextRows)
-    for (const batch of chunk(updates, 200)) {
+    for (const batch of chunk(updates, 500)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -739,6 +735,7 @@ export function SheetTable({
     }
   }
 
+  // 修复 2：合并单元格用 allRows 下标
   async function mergeCells() {
     if (!rangeSel || readOnly) return
     const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
@@ -774,7 +771,7 @@ export function SheetTable({
     })
     updateRows(nextRows)
     const payload = updates.filter(u => !u.row._blank).map(u => ({ id: u.row.id, data: u.nextData }))
-    for (const batch of chunk(payload, 200)) {
+    for (const batch of chunk(payload, 500)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -790,10 +787,14 @@ export function SheetTable({
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
     pushUndoSnapshot(rowsRef.current)
+    const targetIds = new Set<number>()
+    for (let ri = r1; ri <= r2; ri++) {
+      const r = allRows[ri]
+      if (r && !r._blank) targetIds.add(r.id)
+    }
     const updates: Array<{ id: number; data: Record<string, any> }> = []
     const nextRows = rowsRef.current.map(r => {
-      const idx = allRows.findIndex(d => d.id === r.id)
-      if (idx < r1 || idx > r2) return r
+      if (!targetIds.has(r.id)) return r
       const m = r.data.__merge
       if (m && m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2) {
         const nextData = { ...r.data }
@@ -804,7 +805,7 @@ export function SheetTable({
       return r
     })
     updateRows(nextRows)
-    for (const batch of chunk(updates, 200)) {
+    for (const batch of chunk(updates, 500)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -968,6 +969,7 @@ export function SheetTable({
     }
   }
 
+  // 修复 4：粘贴走并发 batch，不再全量 loadAll，秒响应
   async function pasteAtSelection(externalText?: string) {
     if (readOnly) return
     let matrix: string[][] | null = null
@@ -1008,16 +1010,23 @@ export function SheetTable({
       }
     }
     updateRows(existingRows)
-    for (const batch of chunk(payload, 200)) {
-      const res = await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch }),
-      })
-      if (!res.ok) { alert('粘贴失败：' + (await res.text())); return }
+    const batches = chunk(payload, 500)
+    const results = await Promise.all(batches.map(batch => fetch('/api/rows/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sheetId, rows: batch }),
+    }).then(r => r.json())))
+    const created: Row[] = []
+    for (const r of results) {
+      if (Array.isArray(r?.rows)) {
+        for (const row of r.rows) {
+          if (!existingRows.some(x => x.id === row.id)) created.push(row)
+        }
+      }
     }
-    rowsCache.delete(sheetId)
-    await loadAll(true)
+    if (created.length) {
+      updateRows([...existingRows, ...created])
+    }
   }
 
   function moveSelectedRow(delta: number) {
@@ -1153,7 +1162,7 @@ export function SheetTable({
         ref={boxRef}
         className={`overflow-auto border-2 border-black bg-white relative ${allSelected ? redWhole : ''}`}
         style={{ height: '70vh' }}
-        onMouseUp={() => { draggingRef.current = false }}
+        onMouseUp={() => { draggingRef.current = false; draggingStartRef.current = null }}
         onPaste={e => {
           e.preventDefault()
           const text = e.clipboardData.getData('text/plain')
@@ -1373,13 +1382,13 @@ export function SheetTable({
                 </tr>
               )}
               {visible.map((r, i) => {
-                const isRowSel = (selectedRow === r.id && selectedCol == null) || selectedRows.has(r.id)
+                const isRowSel = selectedRow === r.id && selectedCol == null
+                const isMultiSel = selectedRows.has(r.id)
                 const globalRowIdx = start + i
                 return (
                   <tr
                     key={r.id}
                     style={{ ...rowStyle(r), height: ROW_H }}
-                    onClick={() => { setSelectedRow(r.id); setAllSelected(false); flash(r.id) }}
                   >
                     <td
                       tabIndex={0}
@@ -1411,7 +1420,7 @@ export function SheetTable({
                         rootRef.current?.focus()
                       }}
                       style={{ border: '1px solid #000' }}
-                      className={`p-1 text-xs text-gray-600 cursor-pointer ${isRowSel ? orangeBox : ''}`}
+                      className={`p-1 text-xs text-gray-600 cursor-pointer ${isRowSel || isMultiSel ? orangeBox : ''}`}
                     >
                       {r._blank ? '' : start + i + 1}
                     </td>
@@ -1437,6 +1446,7 @@ export function SheetTable({
                               return
                             }
                             draggingRef.current = true
+                            draggingStartRef.current = { row: globalRowIdx, col: ci }
                             setSelectedRow(r.id)
                             setSelectedCol(c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
@@ -1444,10 +1454,11 @@ export function SheetTable({
                             rootRef.current?.focus()
                           }}
                           onMouseEnter={() => {
-                            if (!draggingRef.current || !rangeSel) return
-                            setRangeSel(prev => prev ? { ...prev, rowB: globalRowIdx, colB: ci } : prev)
+                            if (!draggingRef.current || !draggingStartRef.current) return
+                            const s = draggingStartRef.current
+                            setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
-                          onMouseUp={() => { draggingRef.current = false }}
+                          onMouseUp={() => { draggingRef.current = false; draggingStartRef.current = null }}
                           onDoubleClick={() => { if (!isStatusCol) startCellEdit(r, c.key) }}
                         >
                           {isStatusCol ? (
