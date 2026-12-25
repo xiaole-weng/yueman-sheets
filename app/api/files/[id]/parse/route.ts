@@ -196,6 +196,7 @@ async function parseFile(id: number) {
       sharedStrings: 'cache',
       worksheets: 'emit',
       styles: 'cache',
+     cellProps: true,   // 关键：让每个 cell 挂载 style，颜色才能读到
     })
 
     let sheetIdx = 0

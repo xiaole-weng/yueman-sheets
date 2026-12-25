@@ -24,7 +24,7 @@ export default function LoginPage() {
         setError(data.error || '登录失败')
         return
       }
-      router.push('/files')
+      router.push('/share')
       router.refresh()
     } catch {
       setError('网络错误，请重试')
@@ -37,14 +37,23 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-slate-50">
       <form onSubmit={onSubmit} className="w-[380px] bg-white rounded-2xl shadow-lg p-8 space-y-5">
         <div className="flex flex-col items-center gap-2">
-          <div className="w-16 h-16 rounded-2xl bg-red-600 flex items-center justify-center">
-            <svg viewBox="0 0 64 64" className="w-10 h-10" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M18 42a11 11 0 0 1 2.2-21.8A15 15 0 0 1 49 24.5 9.5 9.5 0 0 1 47.5 43H18Z" fill="#fff" />
-              <circle cx="27" cy="35" r="3.2" fill="#c81e1e" />
-              <circle cx="38" cy="35" r="3.2" fill="#c81e1e" />
-              <path d="M25 24l3-6 4 4 4-4 3 6" stroke="#fff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </div>
+          <img
+            src="/icon.ico"
+            alt="云端"
+            className="w-16 h-16 rounded-2xl object-contain"
+            onError={e => {
+              const el = e.currentTarget
+              el.style.display = 'none'
+              const svg = el.nextElementSibling as HTMLElement | null
+              if (svg) svg.style.display = 'block'
+            }}
+          />
+          <svg viewBox="0 0 64 64" className="w-16 h-16 hidden" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="64" height="64" rx="14" fill="#c81e1e" />
+            <path d="M18 42a11 11 0 0 1 2.2-21.8A15 15 0 0 1 49 24.5 9.5 9.5 0 0 1 47.5 43H18Z" fill="#fff" />
+            <circle cx="27" cy="35" r="3.2" fill="#c81e1e" />
+            <circle cx="38" cy="35" r="3.2" fill="#c81e1e" />
+          </svg>
           <div className="text-2xl font-bold text-slate-900">云端</div>
           <div className="text-sm text-slate-500">登录后管理客户表格</div>
         </div>
