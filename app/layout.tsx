@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic'
 
 const EXTERNAL_TABS = [
   { label: '个人日志+黑名单', href: 'https://yueman-2026.fly.dev' },
-  { label: '费用明细及月满', href: 'https://yueman2026.fly.dev' },
+  { label: '费用明细+月满', href: 'https://yueman2026.fly.dev' },
 ]
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
@@ -21,20 +21,24 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body className="min-h-screen bg-gray-50">
         <header className="sticky top-0 z-50 bg-blue-900 text-white shadow">
           <div className="flex items-center gap-1 px-4 h-14">
-            <NavLink href="/share">共享</NavLink>
-            <NavLink href="/files">文件</NavLink>
-            {EXTERNAL_TABS.map(t => (
-              <a
-                key={t.href}
-                href={t.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-4 py-2 rounded hover:bg-blue-800 text-base md:text-lg font-medium whitespace-nowrap"
-              >
-                {t.label}
-              </a>
-            ))}
-            {user?.role === 'super_admin' && <NavLink href="/admin">管理</NavLink>}
+            {user && (
+              <>
+                <NavLink href="/share">共享</NavLink>
+                <NavLink href="/files">文件</NavLink>
+                {EXTERNAL_TABS.map(t => (
+                  <a
+                    key={t.href}
+                    href={t.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded hover:bg-blue-800 text-base md:text-lg font-medium whitespace-nowrap"
+                  >
+                    {t.label}
+                  </a>
+                ))}
+                {user.role === 'super_admin' && <NavLink href="/admin">管理</NavLink>}
+              </>
+            )}
             <div className="ml-auto flex items-center gap-2">
               {user ? (
                 <>

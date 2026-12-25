@@ -20,29 +20,25 @@ export async function POST(req: NextRequest) {
 
   const ok = await bcrypt.compare(String(password), user.passwordHash)
   if (!ok) {
-    const attempts = (user as any).failedAttempts ?? 0
-    const next = attempts + 1
+    const next = (user.failedAttempts ?? 0) + 1
     if (next >= 3) {
       await prisma.user.update({
         where: { id: user.id },
-        data: { active: false, failedAttempts: next } as any,
+        data: { active: false, failedAttempts: next },
       })
       return Response.json({ error: '连续错误 3 次，账号已锁定，请联系超级管理员解锁' }, { status: 403 })
     }
     await prisma.user.update({
       where: { id: user.id },
-      data: { failedAttempts: next } as any,
+      data: { failedAttempts: next },
     })
     return Response.json({ error: `用户名或密码错误（已错 ${next}/3 次）` }, { status: 401 })
   }
 
-  // 登录成功清零失败计数
   await prisma.user.update({
     where: { id: user.id },
-    data: { failedAttempts: 0 } as any,
+    data: { failedAttempts: 0 },
   })
 
-  const res = Response.json({ ok: true, role: user.role })
-  // 如果你的 auth 用 cookie，这里设置；否则保留你原有 session 逻辑
-  return res
+  return Response.json({ ok: true, role: user.role })
 }
