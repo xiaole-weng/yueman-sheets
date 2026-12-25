@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
 import bcrypt from 'bcryptjs'
+import { createSession } from '@/lib/auth'
 
 export async function POST(req: NextRequest) {
   const { username, password } = await req.json().catch(() => ({}))
@@ -39,6 +40,9 @@ export async function POST(req: NextRequest) {
     where: { id: user.id },
     data: { failedAttempts: 0 },
   })
+
+  // 👇 关键：写 wb_session cookie，登录后页面才能拿到用户
+  await createSession({ id: user.id, username: user.username, role: user.role })
 
   return Response.json({ ok: true, role: user.role })
 }
