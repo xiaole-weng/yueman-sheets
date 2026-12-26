@@ -59,21 +59,12 @@ function cellToValue(v: any, isDateCol = false): any {
   return String(v)
 }
 
-// Excel 主题色索引 -> ARGB（Office 默认主题，覆盖红/绿/蓝/黄等常用色）
 const THEME_COLORS: Record<number, string> = {
-  0: 'FFFFFFFF', // lt1
-  1: 'FF000000', // dk1
-  2: 'FFE7E6E6', // lt2
-  3: 'FF44546A', // dk2
-  4: 'FF4472C4', // accent1 蓝
-  5: 'FFED7D31', // accent2 橙
-  6: 'FFA5A5A5', // accent3 灰
-  7: 'FFFFC000', // accent4 黄
-  8: 'FF5B9BD5', // accent5 浅蓝
-  9: 'FF70AD47', // accent6 绿
+  0: 'FFFFFFFF', 1: 'FF000000', 2: 'FFE7E6E6', 3: 'FF44546A',
+  4: 'FF4472C4', 5: 'FFED7D31', 6: 'FFA5A5A5', 7: 'FFFFC000',
+  8: 'FF5B9BD5', 9: 'FF70AD47',
 }
 
-// Excel indexed 调色板（常用部分：0-15 标准色，16-31 等）
 const INDEXED_COLORS: Record<number, string> = {
   0: 'FF000000', 1: 'FFFFFFFF', 2: 'FFFF0000', 3: 'FF00FF00',
   4: 'FF0000FF', 5: 'FFFFFF00', 6: 'FFFF00FF', 7: 'FF00FFFF',
@@ -106,18 +97,10 @@ function extractCellStyle(cell: any): { font?: string; bg?: string } | null {
   try {
     const fontHex = resolveColor(cell?.font?.color)
     if (fontHex) out.font = fontHex
-
     const fill = cell?.fill
-    if (fill && fill.type === 'pattern') {
-      // solid：fgColor 是底色；none：视为无填充（前端筛 __none__ 会命中）
-      if (fill.pattern === 'solid') {
-        const fg = resolveColor(fill.fgColor)
-        if (fg) out.bg = fg
-      } else if (fill.pattern === 'none') {
-        const fg = resolveColor(fill.fgColor)
-        // 明确白色填充也写入，其余忽略
-        if (fg === '#FFFFFF') out.bg = '#FFFFFF'
-      }
+    if (fill && fill.type === 'pattern' && fill.pattern === 'solid') {
+      const fg = resolveColor(fill.fgColor)
+      if (fg) out.bg = fg
     }
   } catch {}
   return Object.keys(out).length ? out : null
@@ -290,7 +273,6 @@ async function parseFile(id: number) {
             obj['col_status'] = ''
           }
 
-          // 标记合计行，前端汇总跳过
           if (isSummaryRow(obj, columns)) {
             obj.__summary = true
           }
@@ -300,7 +282,6 @@ async function parseFile(id: number) {
             return String(v ?? '').trim() !== ''
           })
 
-          // 保留空行（标记 __empty），保证 rowIndex 与 Excel 真实行号一致，合并单元格 ref 不错位
           if (!hasContent) {
             obj.__empty = true
           }

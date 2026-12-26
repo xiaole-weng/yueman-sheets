@@ -197,6 +197,7 @@ export function SheetTable({
   const [colorBg, setColorBg] = useState<Set<string>>(initialFilter?.colorBg || new Set())
   const [colorFont, setColorFont] = useState<Set<string>>(initialFilter?.colorFont || new Set())
   const [openCol, setOpenCol] = useState<string | null>(null)
+  const [colorCol, setColorCol] = useState<string | null>(null)
   const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [searchFilter, setSearchFilter] = useState('')
   const [scrollTop, setScrollTop] = useState(initialFilter?.scrollTop || 0)
@@ -253,6 +254,7 @@ export function SheetTable({
     setEditingCell(null)
     setSortCol(null)
     setSortDir('asc')
+    setColorCol(null)
   }, [sheetId])
 
   useEffect(() => {
@@ -467,10 +469,9 @@ export function SheetTable({
           if (!matched) return false
         }
       }
-      // 颜色筛选只在 openCol 有值时生效，避免按条件筛内容时绿底混入
-      if (openCol && (colorBg.size > 0 || colorFont.size > 0)) {
+      if (colorCol && (colorBg.size > 0 || colorFont.size > 0)) {
         const styles = (r.data.__styles || {}) as Record<string, any>
-        const st = styles[openCol]
+        const st = styles[colorCol]
         const matchBg = (color: string) => {
           const target = color === '__none__' ? '__none__' : normColor(color)
           return normColor(st?.bg) === target
@@ -499,7 +500,7 @@ export function SheetTable({
       })
     }
     return list
-  }, [rows, query, filters, colorBg, colorFont, cols, openCol, sortCol, sortDir])
+  }, [rows, query, filters, colorBg, colorFont, cols, colorCol, sortCol, sortDir])
 
   const blankRows: Row[] = useMemo(() => {
     return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
@@ -951,6 +952,7 @@ export function SheetTable({
     setFilters({})
     setColorBg(new Set())
     setColorFont(new Set())
+    setColorCol(null)
     setQuery('')
     setSearchFilter('')
     setOpenCol(null)
@@ -1050,7 +1052,6 @@ export function SheetTable({
     updateRows(existingRows)
     void logSheetHistory('paste', prev, existingRows)
 
-    // 串行提交，避免并发打满连接池
     for (const batch of chunk(payload, 200)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
@@ -1185,9 +1186,7 @@ export function SheetTable({
                 <span>
                   {new Date(h.changedAt).toLocaleString('zh-CN', { hour12: false })} · {h.tableName} · {h.reason}
                   {Array.isArray(h.snapshot?.changes) && (
-                    <span className="text-gray-500 ml-2">
-                      （改了 {h.snapshot.changes.length} 行）
-                    </span>
+                    <span className="text-gray-500 ml-2">（改了 {h.snapshot.changes.length} 行）</span>
                   )}
                 </span>
                 <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="text-blue-600 shrink-0">恢复</button>
@@ -1400,7 +1399,10 @@ export function SheetTable({
                             <div className="flex justify-end gap-2 mt-2 border-t border-black pt-2">
                               <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={clearAllFilters}>清除筛选</button>
                               <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>取消</button>
-                              <button className="bg-blue-600 text-white rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>确定</button>
+                              <button
+                                className="bg-blue-600 text-white rounded px-2 py-0.5 text-xs"
+                                onClick={() => { setColorCol(openCol); setOpenCol(null) }}
+                              >确定</button>
                             </div>
                           </div>
                         )}
@@ -1427,10 +1429,7 @@ export function SheetTable({
                 const isMultiSel = selectedRows.has(r.id)
                 const globalRowIdx = start + i
                 return (
-                  <tr
-                    key={r.id}
-                    style={{ ...rowStyle(r), height: ROW_H }}
-                  >
+                  <tr key={r.id} style={{ ...rowStyle(r), height: ROW_H }}>
                     <td
                       tabIndex={0}
                       onMouseDown={(e) => {
