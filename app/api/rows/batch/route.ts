@@ -34,7 +34,6 @@ export async function POST(req: NextRequest) {
   const toUpdate = rows.filter(r => r && Number.isFinite(Number(r.id)) && Number(r.id) > 0)
   const toCreate = rows.filter(r => !r || !Number.isFinite(Number(r.id)) || Number(r.id) <= 0)
 
-  // 写历史快照（批量 changes）
   if (toUpdate.length) {
     const prevRows = await prisma.excelRow.findMany({
       where: { id: { in: toUpdate.map(r => Number(r.id)) } },
@@ -58,15 +57,13 @@ export async function POST(req: NextRequest) {
     })
   }
 
-  // 串行事务，避免并发打满连接池
-  await prisma.$transaction(async tx => {
-    for (const r of toUpdate) {
-      await tx.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })
-    }
-    for (const r of toCreate) {
-      await tx.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })
-    }
-  }, { timeout: 30000 })
+  // 逐条更新，避免单事务过大触发 P2024
+  for (const r of toUpdate) {
+    await prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })
+  }
+  for (const r of toCreate) {
+    await prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })
+  }
 
   return Response.json({ ok: true, count: rows.length })
 }

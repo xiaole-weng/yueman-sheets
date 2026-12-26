@@ -8,9 +8,10 @@ export const metadata = {
 }
 export const dynamic = 'force-dynamic'
 
-const EXTERNAL_TABS = [
-  { label: '个人日志+黑名单', href: '/api/sso/redirect?to=log' },
-  { label: '费用明细+月满', href: '/api/sso/redirect?to=fee' },
+const MENU = [
+  { label: '文件', href: '/files', external: false },
+  { label: '个人日志+黑名单', href: '/api/sso/redirect?to=log', external: true },
+  { label: '费用明细+月满', href: '/api/sso/redirect?to=fee', external: true },
 ]
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
@@ -19,51 +20,72 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="zh-CN">
       <body className="min-h-screen bg-slate-50 text-slate-900">
-        <header className="sticky top-0 z-50 bg-gradient-to-r from-blue-900 to-blue-700 text-white shadow-md">
-          <div className="w-full px-4 h-16 flex items-center gap-2">
-            {user && (
-              <nav className="flex items-center gap-1">
-                <NavLink href="/share">共享</NavLink>
-                <NavLink href="/files">文件</NavLink>
-                {EXTERNAL_TABS.map(t => (
+        {user ? (
+          <div className="flex min-h-screen">
+            {/* 左侧栏 */}
+            <aside className="w-56 shrink-0 bg-white border-r border-slate-200 flex flex-col">
+              <div className="p-4 flex flex-col items-center border-b border-slate-100">
+                <div className="w-20 h-20 rounded-full bg-slate-100 overflow-hidden flex items-center justify-center">
+                  <img src="/icon.ico" alt="avatar" className="w-14 h-14 object-contain" />
+                </div>
+                <div className="mt-2 font-semibold text-slate-800">{user.username}</div>
+                <div className="text-xs text-slate-500">
+                  {user.role === 'super_admin' ? '超级管理员' : user.role === 'admin' ? '管理员' : '普通用户'}
+                </div>
+              </div>
+
+              <div className="p-3 border-b border-slate-100">
+                <div className="rounded-xl bg-slate-50 p-3 text-center">
+                  <div className="text-xs text-slate-500">日历 + 农历</div>
+                  <div className="mt-1 text-sm font-medium">
+                    {new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}
+                  </div>
+                </div>
+              </div>
+
+              <nav className="flex-1 p-3 space-y-1">
+                {MENU.map(m => (
                   <a
-                    key={t.href}
-                    href={t.href}
-                    className="px-3 py-2 rounded-lg hover:bg-white/10 text-sm md:text-base font-medium whitespace-nowrap transition"
+                    key={m.href}
+                    href={m.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block px-3 py-2 rounded-lg hover:bg-blue-50 text-slate-700 text-sm font-medium transition"
                   >
-                    {t.label}
+                    {m.label}
                   </a>
                 ))}
-                {user.role === 'super_admin' && <NavLink href="/admin">管理</NavLink>}
+                {user.role === 'super_admin' && (
+                  <Link href="/admin" target="_blank" className="block px-3 py-2 rounded-lg hover:bg-blue-50 text-slate-700 text-sm font-medium transition">
+                    管理
+                  </Link>
+                )}
               </nav>
-            )}
-            <div className="ml-auto flex items-center gap-3">
-              {user ? (
-                <>
-                  <span className="text-sm opacity-90 hidden sm:inline">{user.username}</span>
-                  <form action="/api/auth/logout" method="post">
-                    <button className="px-4 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm font-medium transition">退出</button>
-                  </form>
-                </>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <NavLink href="/register">注册</NavLink>
-                  <Link href="/login" className="px-4 py-1.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-sm font-semibold transition">登录</Link>
-                </div>
-              )}
-            </div>
+
+              <div className="p-3 border-t border-slate-100">
+                <form action="/api/auth/logout" method="post">
+                  <button className="w-full px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium transition">
+                    退出登录
+                  </button>
+                </form>
+              </div>
+            </aside>
+
+            {/* 右侧内容 */}
+            <main className="flex-1 min-w-0 p-3 md:p-4">{children}</main>
           </div>
-        </header>
-        <main className="w-full p-2 md:p-4">{children}</main>
+        ) : (
+          <>
+            <header className="sticky top-0 z-50 bg-gradient-to-r from-blue-900 to-blue-700 text-white shadow-md">
+              <div className="w-full px-4 h-16 flex items-center justify-end gap-3">
+                <Link href="/register" className="px-3 py-2 rounded-lg hover:bg-white/10 text-sm font-medium">注册</Link>
+                <Link href="/login" className="px-4 py-1.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-sm font-semibold">登录</Link>
+              </div>
+            </header>
+            <main className="w-full p-4">{children}</main>
+          </>
+        )}
       </body>
     </html>
-  )
-}
-
-function NavLink({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <Link href={href} className="px-3 py-2 rounded-lg hover:bg-white/10 text-sm md:text-base font-medium whitespace-nowrap transition">
-      {children}
-    </Link>
   )
 }

@@ -20,7 +20,10 @@ export default function LoginPage() {
         body: JSON.stringify({ username, password }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) { setError(data.error || '登录失败'); return }
+      if (!res.ok) {
+        setError(data.error || '登录失败')
+        return
+      }
       router.push('/share')
       router.refresh()
     } catch {
@@ -32,7 +35,7 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-[70vh] flex items-center justify-center">
-      <form onSubmit={onSubmit} className="w-[380px] bg-white rounded-2xl shadow-xl p-8 space-y-5 border border-slate-100">
+      <form onSubmit={onSubmit} autoComplete="off" className="w-[380px] bg-white rounded-2xl shadow-xl p-8 space-y-5 border border-slate-100">
         <div className="flex flex-col items-center gap-2">
           <img src="/icon.ico" alt="云端" className="w-16 h-16 rounded-2xl object-contain" />
           <div className="text-2xl font-bold">云端</div>
@@ -41,16 +44,32 @@ export default function LoginPage() {
         {error && <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</div>}
         <div className="space-y-1">
           <label className="text-sm text-slate-700">用户名</label>
-          <input value={username} onChange={e => setUsername(e.target.value)} placeholder="请输入用户名"
-                 className="w-full border border-slate-300 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition" />
+          <input
+            value={username}
+            onChange={e => setUsername(e.target.value)}
+            placeholder="请输入用户名"
+            autoComplete="off"
+            name="u_off"
+            className="w-full border border-slate-300 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition"
+          />
         </div>
         <div className="space-y-1">
           <label className="text-sm text-slate-700">密码</label>
-          <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="请输入密码"
-                 className="w-full border border-slate-300 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition" />
+          <input
+            type="password"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            placeholder="请输入密码"
+            autoComplete="new-password"
+            name="p_off"
+            className="w-full border border-slate-300 rounded-lg px-3 py-2.5 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition"
+          />
         </div>
-        <button type="submit" disabled={loading}
-                className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg py-2.5 font-semibold transition">
+        <button
+          type="submit"
+          disabled={loading}
+          className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg py-2.5 font-semibold transition"
+        >
           {loading ? '登录中…' : '登录'}
         </button>
       </form>

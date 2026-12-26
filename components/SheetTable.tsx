@@ -1199,7 +1199,7 @@ export function SheetTable({
 
       <div
         ref={boxRef}
-        className={`overflow-auto border-2 border-black bg-white relative ${allSelected ? redWhole : ''}`}
+        className={`overflow-auto border-2 border-black bg-white relative select-none ${allSelected ? redWhole : ''}`}
         style={{ height: '70vh' }}
         onMouseUp={() => { draggingRef.current = false; draggingStartRef.current = null }}
         onPaste={e => {
@@ -1475,7 +1475,7 @@ export function SheetTable({
                         <td
                           key={c.key}
                           style={{ ...cellStyle(r, c.key), border: '1px solid #000' }}
-                          className={`p-1 relative ${isCellSel || isRowSel || isColSel || inRange ? orangeBox : ''}`}
+                          className={`p-1 relative select-none ${isCellSel || isRowSel || isColSel || inRange ? orangeBox : ''}`}
                           onMouseDown={(e) => {
                             if (e.button !== 0) return
                             e.stopPropagation()
@@ -1538,7 +1538,7 @@ export function SheetTable({
                                 if (e.key === 'Enter') { e.preventDefault(); commitCellEdit() }
                                 if (e.key === 'Escape') { e.preventDefault(); setEditingCell(null) }
                               }}
-                              className="w-full bg-white text-black outline-none"
+                              className="w-full bg-white text-black outline-none select-text"
                             />
                           ) : (
                             <span className="block w-full truncate" data-row-id={r.id} data-col-key={c.key}>

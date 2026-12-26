@@ -2,7 +2,7 @@ import { SignJWT, jwtVerify } from 'jose'
 import { cookies } from 'next/headers'
 import { prisma } from './db'
 
-const secret = new TextEncoder().encode(process.env.JWT_SECRET || 'dev-secret')
+const secret = new TextEncoder().encode(process.env.JWT_SECRET || 'yueman-sso-2026-secret')
 const COOKIE = 'wb_session'
 
 export type SessionUser = { id: number; username: string; role: string }
@@ -10,14 +10,14 @@ export type SessionUser = { id: number; username: string; role: string }
 export async function createSession(user: SessionUser) {
   const token = await new SignJWT(user)
     .setProtectedHeader({ alg: 'HS256' })
-    .setExpirationTime('30d')
+    .setExpirationTime('12h')
     .sign(secret)
 
+  // 不设置 maxAge → 浏览器会话 cookie，关闭浏览器即失效
   cookies().set(COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',
     secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 24 * 30,
     path: '/',
   })
 }
