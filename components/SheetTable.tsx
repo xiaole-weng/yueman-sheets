@@ -200,6 +200,8 @@ export function SheetTable({
   const [colorCol, setColorCol] = useState<string | null>(null)
   const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [searchFilter, setSearchFilter] = useState('')
+  const [condText, setCondText] = useState('')
+  const [condMode, setCondMode] = useState<'contains' | 'eq' | 'neq' | 'gt' | 'lt'>('contains')
   const [scrollTop, setScrollTop] = useState(initialFilter?.scrollTop || 0)
   const [viewH, setViewH] = useState(600)
   const [selectedRow, setSelectedRow] = useState<number | null>(null)
@@ -955,6 +957,7 @@ export function SheetTable({
     setColorCol(null)
     setQuery('')
     setSearchFilter('')
+    setCondText('')
     setOpenCol(null)
     setSortCol(null)
     setSortDir('asc')
@@ -993,18 +996,39 @@ export function SheetTable({
     setEditingCell(null)
   }
 
+  // 修复：拖选/单格都能复制
   function copySelection() {
+    if (rangeSel) {
+      const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
+      const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
+      const c1 = Math.min(rangeSel.colA, rangeSel.colB)
+      const c2 = Math.max(rangeSel.colA, rangeSel.colB)
+      const lines: string[][] = []
+      for (let ri = r1; ri <= r2; ri++) {
+        const row = allRows[ri]
+        const cells: string[] = []
+        for (let ci = c1; ci <= c2; ci++) {
+          const col = cols[ci]
+          cells.push(String(row?.data?.[col.key] ?? '').replace(/[\r\n]+/g, ' '))
+        }
+        lines.push(cells)
+      }
+      const text = lines.map(l => l.join('\t')).join('\n')
+      copiedRef.current = { rows: lines, startRow: r1, startCol: c1 }
+      navigator.clipboard?.writeText(text).catch(() => {})
+      return
+    }
     if (selectedRow == null) return
     const row = rowsRef.current.find(r => r.id === selectedRow)
     if (!row) return
     if (selectedCol) {
       const val = String(row.data[selectedCol] ?? '').replace(/[\r\n]+/g, ' ')
-      copiedRef.current = { rows: [[val]], startRow: selectedRow, startCol: cols.findIndex(c => c.key === selectedCol) }
+      copiedRef.current = { rows: [[val]], startRow: 0, startCol: 0 }
       navigator.clipboard?.writeText(val).catch(() => {})
     } else {
       const cells = cols.map(c => String(row.data[c.key] ?? '').replace(/[\r\n]+/g, ' '))
       const line = cells.join('\t').replace(/[\r\n]+$/, '')
-      copiedRef.current = { rows: [cells], startRow: selectedRow, startCol: 0 }
+      copiedRef.current = { rows: [cells], startRow: 0, startCol: 0 }
       navigator.clipboard?.writeText(line).catch(() => {})
     }
   }
@@ -1023,10 +1047,16 @@ export function SheetTable({
       } catch {}
     }
     if (!matrix || !matrix.length) return
-    const startRowIdx = selectedRow != null ? allRows.findIndex(r => r.id === selectedRow) : 0
-    const startColIdx = selectedCol != null ? cols.findIndex(c => c.key === selectedCol) : 0
-    const rowStart = startRowIdx < 0 ? 0 : startRowIdx
-    const colStart = startColIdx < 0 ? 0 : startColIdx
+
+    let rowStart = 0
+    let colStart = 0
+    if (rangeSel) {
+      rowStart = Math.min(rangeSel.rowA, rangeSel.rowB)
+      colStart = Math.min(rangeSel.colA, rangeSel.colB)
+    } else if (selectedRow != null) {
+      rowStart = Math.max(0, allRows.findIndex(r => r.id === selectedRow))
+      colStart = Math.max(0, cols.findIndex(c => c.key === selectedCol))
+    }
 
     const prev = rowsRef.current
     pushUndoSnapshot(prev)
@@ -1152,12 +1182,8 @@ export function SheetTable({
         {!readOnly && <button onClick={addRow} className="border border-black rounded px-2 py-1">+ 新增行</button>}
         {!readOnly && <button onClick={addColumn} className="border border-black rounded px-2 py-1">+ 插入列</button>}
         {!readOnly && selectedCol && <button onClick={deleteColumn} className="border border-black rounded px-2 py-1">删除选中列</button>}
-        {!readOnly && rangeSel && (
-          <>
-            <button onClick={mergeCells} className="border border-black rounded px-2 py-1">合并单元格</button>
-            <button onClick={unmergeCells} className="border border-black rounded px-2 py-1">取消合并</button>
-          </>
-        )}
+        <button onClick={mergeCells} className="border border-black rounded px-2 py-1">合并单元格</button>
+        <button onClick={unmergeCells} className="border border-black rounded px-2 py-1">取消合并</button>
         <button disabled={selectedRow == null && selectedRows.size === 0} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
         <button disabled={selectedRow == null && selectedRows.size === 0 && !rangeSel} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
         <button onClick={openHistory} className="border border-black rounded px-2 py-1">历史</button>
@@ -1201,7 +1227,11 @@ export function SheetTable({
         ref={boxRef}
         className={`overflow-auto border-2 border-black bg-white relative select-none ${allSelected ? redWhole : ''}`}
         style={{ height: '70vh' }}
-        onMouseUp={() => { draggingRef.current = false; draggingStartRef.current = null }}
+        onMouseUp={() => {
+          draggingRef.current = false
+          draggingStartRef.current = null
+          document.body.style.userSelect = ''
+        }}
         onPaste={e => {
           if (isEditableTarget()) return
           e.preventDefault()
@@ -1393,7 +1423,35 @@ export function SheetTable({
                             )}
                             {tab === 'cond' && (
                               <div className="space-y-1">
-                                <input className="border border-black rounded text-xs w-full" placeholder="条件值（包含）" onChange={e => setFilters(f => ({ ...f, [c.key]: new Set(allFilterValues.filter(v => v.includes(e.target.value))) }))} />
+                                <div className="flex gap-2 text-xs">
+                                  <select value={condMode} onChange={e => setCondMode(e.target.value as any)} className="border border-black rounded px-1 py-0.5">
+                                    <option value="contains">包含</option>
+                                    <option value="eq">等于</option>
+                                    <option value="neq">不等于</option>
+                                    <option value="gt">大于</option>
+                                    <option value="lt">小于</option>
+                                  </select>
+                                  <input value={condText} onChange={e => setCondText(e.target.value)} className="border border-black rounded px-1 py-0.5 flex-1" placeholder="条件值" />
+                                  <button
+                                    onClick={() => {
+                                      const v = condText.trim()
+                                      const col = c.key
+                                      if (!v) { setFilters(f => { const n = { ...f }; delete n[col]; return n }); return }
+                                      const matched = rows.filter(r => {
+                                        const raw = String(r.data[col] ?? '').trim()
+                                        const n1 = Number(raw); const n2 = Number(v)
+                                        if (condMode === 'contains') return raw.includes(v)
+                                        if (condMode === 'eq') return raw === v
+                                        if (condMode === 'neq') return raw !== v
+                                        if (condMode === 'gt') return Number.isFinite(n1) && Number.isFinite(n2) && n1 > n2
+                                        if (condMode === 'lt') return Number.isFinite(n1) && Number.isFinite(n2) && n1 < n2
+                                        return true
+                                      }).map(r => String(r.data[col] ?? '').trim())
+                                      setFilters(f => ({ ...f, [col]: new Set(matched) }))
+                                    }}
+                                    className="border border-black rounded px-2"
+                                  >应用</button>
+                                </div>
                               </div>
                             )}
                             <div className="flex justify-end gap-2 mt-2 border-t border-black pt-2">
@@ -1479,6 +1537,7 @@ export function SheetTable({
                           onMouseDown={(e) => {
                             if (e.button !== 0) return
                             e.stopPropagation()
+                            e.preventDefault()
                             if (e.shiftKey && selectedRow != null && selectedCol != null) {
                               const curRowIdx = allRows.findIndex(x => x.id === selectedRow)
                               const curColIdx = cols.findIndex(x => x.key === selectedCol)
@@ -1487,6 +1546,7 @@ export function SheetTable({
                             }
                             draggingRef.current = true
                             draggingStartRef.current = { row: globalRowIdx, col: ci }
+                            document.body.style.userSelect = 'none'
                             setSelectedRow(r.id)
                             setSelectedCol(c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
@@ -1498,7 +1558,11 @@ export function SheetTable({
                             const s = draggingStartRef.current
                             setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
-                          onMouseUp={() => { draggingRef.current = false; draggingStartRef.current = null }}
+                          onMouseUp={() => {
+                            draggingRef.current = false
+                            draggingStartRef.current = null
+                            document.body.style.userSelect = ''
+                          }}
                           onDoubleClick={() => { if (!isStatusCol) startCellEdit(r, c.key) }}
                         >
                           {isStatusCol ? (

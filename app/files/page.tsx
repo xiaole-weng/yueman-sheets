@@ -1,100 +1,52 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 export default function FilesPage() {
   const [files, setFiles] = useState<any[]>([])
-  const [msg, setMsg] = useState('')
-  const [loading, setLoading] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const [loading, setLoading] = useState(true)
 
   async function load() {
-    const res = await fetch('/api/files')
-    if (res.ok) setFiles((await res.json()).files || [])
+    setLoading(true)
+    try {
+      const res = await fetch('/api/files')
+      if (res.ok) {
+        const d = await res.json()
+        setFiles(d.files || [])
+      }
+    } finally {
+      setLoading(false)
+    }
   }
 
   useEffect(() => { load() }, [])
 
-  useEffect(() => {
-    if (!files.some(f => f.parseStatus === 'parsing')) return
-    const t = setInterval(load, 2000)
-    return () => clearInterval(t)
-  }, [files])
-
-  async function upload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setLoading(true)
-    setMsg('')
-    try {
-      const form = new FormData()
-      form.append('file', file)
-      const res = await fetch('/api/files', { method: 'POST', body: form })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) return alert(data.error || '上传失败')
-      setMsg('上传成功')
-      if (data.parseStatus === 'pending') {
-        fetch(`/api/files/${data.fileId}/parse`, { method: 'POST' }).catch(() => {})
-      }
-      await load()
-    } catch (err: any) {
-      alert('上传失败：' + (err?.message || '网络错误'))
-    } finally {
-      setLoading(false)
-      if (inputRef.current) inputRef.current.value = ''
-    }
-  }
-
-  async function del(id: number) {
-    if (!confirm('确认删除？')) return
-    const res = await fetch(`/api/files/${id}`, { method: 'DELETE' })
-    if (res.ok) load()
-  }
-
-  async function logout() {
-    try { await fetch('/api/auth/logout', { method: 'POST' }) } catch {}
-    window.location.href = '/login'
-  }
-
   return (
-    <div className="min-h-screen bg-slate-50">
-      <div className="max-w-4xl mx-auto p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <h1 className="text-xl font-bold">我的文件</h1>
-          <button onClick={logout} className="text-sm border border-red-300 text-red-600 px-3 py-1.5 rounded-lg bg-white">退出登录</button>
-        </div>
-
-        <div className="border border-dashed border-slate-300 rounded-xl p-4 bg-white flex items-center gap-3">
-          <input ref={inputRef} type="file" accept=".xlsx,.xls,.zip,.apk,.exe,*/*" onChange={upload} disabled={loading} />
-          {loading && <span className="text-sm text-blue-600">上传中…</span>}
-        </div>
-
-        {msg && <div className="border border-green-200 rounded-lg p-2 bg-green-50 text-green-800 text-sm">{msg}</div>}
-
-        <ul className="space-y-2">
-          {files.map(f => (
-            <li key={f.id} className="border border-slate-200 rounded-lg p-3 bg-white flex items-center justify-between">
-              <div>
-                <a
-                  href={`/files/${f.id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-600 font-medium hover:underline"
-                >
-                  {f.fileName}
-                </a>
-                <div className="text-xs text-gray-500">
-                  {f.parseStatus === 'parsing' ? '解析中…' : f.parseStatus === 'error' ? '解析失败' : ''}
-                </div>
-              </div>
-              <div className="flex gap-3 items-center">
-                <a href={`/api/export/${f.id}`} className="text-blue-600 text-sm" target="_blank" rel="noopener noreferrer">导出</a>
-                <button onClick={() => del(f.id)} className="text-red-500 text-sm">删除</button>
-              </div>
-            </li>
-          ))}
-          {files.length === 0 && <li className="text-sm text-slate-400 text-center py-6">暂无文件，请上传文件</li>}
-        </ul>
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-bold text-slate-900">文件</h1>
+        <button onClick={load} className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm">刷新</button>
       </div>
+
+      {loading ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-500">加载中…</div>
+      ) : files.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-500">暂无文件</div>
+      ) : (
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {files.map(f => (
+            <a
+              key={f.id}
+              href={`/files/${f.id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block bg-white rounded-2xl border border-slate-200 shadow-sm p-5 hover:shadow-md transition"
+            >
+              <div className="font-semibold text-slate-900 truncate">{f.fileName}</div>
+              <div className="text-xs text-slate-400 mt-1">{f.parseStatus || '已解析'}</div>
+            </a>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
