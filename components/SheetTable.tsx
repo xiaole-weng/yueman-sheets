@@ -464,7 +464,6 @@ export function SheetTable({
         const isDate = col && /日期|时间|出生|下款|结束|收款/.test(col.label)
         if (isDate) { if (!set.has(normDateStr(val))) return false }
         else {
-        else {
           const matched = Array.from(set).some(sv => {
             const target = sv === '(空)' ? '' : sv
             if (target === val) return true
@@ -1102,6 +1101,7 @@ export function SheetTable({
         if (job) await job()
       }
     }))
+  }
 
   function moveSelectedRow(delta: number) {
     if (!allRows.length) return
