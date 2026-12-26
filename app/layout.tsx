@@ -1,6 +1,7 @@
 import './globals.css'
 import Link from 'next/link'
 import { getSession } from '@/lib/auth'
+import SidebarCalendar from '@/components/SidebarCalendar'
 
 export const metadata = {
   title: '云端表格',
@@ -9,10 +10,10 @@ export const metadata = {
 export const dynamic = 'force-dynamic'
 
 const MENU = [
-  { label: '文件', href: '/files' },
-  { label: '个人日志+黑名单', href: '/api/sso/redirect?to=log' },
-  { label: '费用明细+月满', href: '/api/sso/redirect?to=fee' },
-  { label: '共享', href: '/share' },
+  { label: '文件', href: '/files', newTab: false },
+  { label: '个人日志+黑名单', href: '/api/sso/redirect?to=log', newTab: true },
+  { label: '费用明细+月满', href: '/api/sso/redirect?to=fee', newTab: true },
+  { label: '共享', href: '/share', newTab: false },
 ]
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
@@ -38,7 +39,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="zh-CN">
       <body className="min-h-screen bg-slate-100 text-slate-900">
         <div className="flex min-h-screen">
-          <aside className="w-56 shrink-0 bg-white border-r border-slate-200 flex flex-col shadow-sm">
+          <aside id="app-sidebar" className="w-56 shrink-0 bg-white border-r border-slate-200 flex flex-col shadow-sm">
             <div className="p-4 flex flex-col items-center border-b border-slate-100">
               <div className="w-20 h-20 rounded-full bg-slate-100 overflow-hidden flex items-center justify-center shadow-inner">
                 <img src="/icon.ico" alt="avatar" className="w-14 h-14 object-contain" />
@@ -50,12 +51,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </div>
 
             <div className="p-3 border-b border-slate-100">
-              <div className="rounded-xl bg-slate-50 p-3 text-center">
-                <div className="text-xs text-slate-500">日历 + 农历</div>
-                <div className="mt-1 text-sm font-medium">
-                  {new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}
-                </div>
-              </div>
+              <SidebarCalendar />
             </div>
 
             <nav className="flex-1 p-3 space-y-1">
@@ -63,15 +59,15 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 <a
                   key={m.href}
                   href={m.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  target={m.newTab ? '_blank' : undefined}
+                  rel={m.newTab ? 'noopener noreferrer' : undefined}
                   className="block px-3 py-2 rounded-lg hover:bg-blue-50 text-slate-700 text-sm font-medium transition"
                 >
                   {m.label}
                 </a>
               ))}
               {user.role === 'super_admin' && (
-                <Link href="/admin" target="_blank" className="block px-3 py-2 rounded-lg hover:bg-blue-50 text-slate-700 text-sm font-medium transition">
+                <Link href="/admin" className="block px-3 py-2 rounded-lg hover:bg-blue-50 text-slate-700 text-sm font-medium transition">
                   管理
                 </Link>
               )}
@@ -86,12 +82,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </div>
           </aside>
 
-          <main className="flex-1 min-w-0 flex flex-col">
-            <div className="flex-1 p-4">{children}</div>
-            <footer className="px-4 py-2 text-right text-xs text-slate-400">
-              北京时间：<span suppressHydrationWarning>{new Date().toLocaleString('zh-CN', { hour12: false })}</span>
-            </footer>
-          </main>
+          <main id="app-main" className="flex-1 min-w-0 p-4">{children}</main>
         </div>
       </body>
     </html>

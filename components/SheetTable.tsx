@@ -336,11 +336,11 @@ export function SheetTable({
     saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
   }
 
-  async function logSheetHistory(reason: string, prev: Row[], next: Row[]) {
+  async function logSheetHistory(reason: string, prev: Row[], next: Row[], onlyIds?: Set<number>) {
     try {
       const prevMap = new Map(prev.map(r => [r.id, r.data]))
       const changes = next
-        .filter(r => !r._blank && r.id > 0)
+        .filter(r => !r._blank && r.id > 0 && (!onlyIds || onlyIds.has(r.id)))
         .map(r => ({ id: r.id, prevData: prevMap.get(r.id) ?? null, nextData: r.data }))
       if (!changes.length) return
       await fetch('/api/history', {
@@ -464,9 +464,12 @@ export function SheetTable({
         const isDate = col && /日期|时间|出生|下款|结束|收款/.test(col.label)
         if (isDate) { if (!set.has(normDateStr(val))) return false }
         else {
+        else {
           const matched = Array.from(set).some(sv => {
             const target = sv === '(空)' ? '' : sv
-            return target === val
+            if (target === val) return true
+            if (val === '' && target && STATUS_EMOJIS.has(target)) return rowStatusOf(r) === target
+            return false
           })
           if (!matched) return false
         }
@@ -1080,16 +1083,25 @@ export function SheetTable({
       }
     }
     updateRows(existingRows)
-    void logSheetHistory('paste', prev, existingRows)
+    const affected = new Set<number>()
+    for (const p of payload) if (p.id) affected.add(p.id)
+    void logSheetHistory('paste', prev, existingRows, affected)
 
-    for (const batch of chunk(payload, 200)) {
-      await fetch('/api/rows/batch', {
+    // 每批 100，最多并发 2 个 worker，避免一次性打满连接池
+    const batches = chunk(payload, 100)
+    const queue: Array<() => Promise<any>> = batches.map(batch => () =>
+      fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sheetId, rows: batch, reason: 'paste' }),
       })
-    }
-  }
+    )
+    await Promise.all(Array.from({ length: 2 }).map(async () => {
+      while (queue.length) {
+        const job = queue.shift()
+        if (job) await job()
+      }
+    }))
 
   function moveSelectedRow(delta: number) {
     if (!allRows.length) return

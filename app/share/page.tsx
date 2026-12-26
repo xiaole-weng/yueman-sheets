@@ -10,7 +10,6 @@ export default function SharePage() {
   const [fileId, setFileId] = useState('')
   const [note, setNote] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
-  const [me, setMe] = useState<any>(null)
   const [now, setNow] = useState('')
 
   async function load() {
@@ -28,7 +27,6 @@ export default function SharePage() {
     if (meRes.ok) {
       const d = await meRes.json().catch(() => ({}))
       const user = d.user || null
-      setMe(user)
       setIsAdmin(user?.role === 'admin' || user?.role === 'super_admin')
     }
   }
@@ -97,9 +95,7 @@ export default function SharePage() {
         </div>
       )}
 
-      {items.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-500">暂无共享内容</div>
-      ) : (
+      {items.length > 0 && (
         <ul className="grid gap-3">
           {items.map(it => (
             <li key={it.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center justify-between gap-4">

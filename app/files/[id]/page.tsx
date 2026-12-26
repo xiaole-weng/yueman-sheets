@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { SheetTable } from '@/components/SheetTable'
+import HideSidebar from './HideSidebar'
 
 export default function FileDetailPage() {
   const params = useParams()
@@ -38,13 +39,12 @@ export default function FileDetailPage() {
     return () => clearInterval(timer)
   }, [id, file?.parseStatus])
 
-  // 详情页隐藏顶部全局导航栏（文件/共享/管理/退出）
+  // 详情页隐藏侧栏，只在顶部显示用户名
+  const [meName, setMeName] = useState('')
   useEffect(() => {
-    const header = document.getElementById('global-header')
-    if (header) header.style.display = 'none'
-    return () => {
-      if (header) header.style.display = ''
-    }
+    fetch('/api/auth/me').then(r => r.json()).then(d => {
+      if (d?.user?.username) setMeName(d.user.username)
+    }).catch(() => {})
   }, [])
 
   async function addPage() {
@@ -92,6 +92,7 @@ export default function FileDetailPage() {
 
   return (
     <div className="p-4 space-y-3">
+      <HideSidebar username={meName} />
       <div className="flex items-center justify-between">
         <h1 className="text-lg font-bold">{file.fileName}</h1>
         <a href={`/api/export/${id}`} className="border rounded px-3 py-1.5 text-sm bg-white">导出 Excel</a>

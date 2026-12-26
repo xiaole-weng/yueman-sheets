@@ -34,36 +34,18 @@ export async function POST(req: NextRequest) {
   const toUpdate = rows.filter(r => r && Number.isFinite(Number(r.id)) && Number(r.id) > 0)
   const toCreate = rows.filter(r => !r || !Number.isFinite(Number(r.id)) || Number(r.id) <= 0)
 
-  if (toUpdate.length) {
-    const prevRows = await prisma.excelRow.findMany({
-      where: { id: { in: toUpdate.map(r => Number(r.id)) } },
-      select: { id: true, data: true },
-    })
-    const prevMap = new Map(prevRows.map(r => [r.id, r.data]))
-    await prisma.recordHistory.create({
-      data: {
-        tableName: 'ExcelSheet',
-        recordId: sheetId!,
-        snapshot: {
-          changes: toUpdate.map(r => ({
-            id: Number(r.id),
-            prevData: prevMap.get(Number(r.id)) ?? null,
-            nextData: r.data,
-          })),
-        } as any,
-        changedBy: user.id,
-        reason,
-      },
-    })
+  const workers = 5
+  const queue: Array<() => Promise<any>> = [
+    ...toUpdate.map(r => () => prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })),
+    ...toCreate.map(r => () => prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })),
+  ]
+  async function run() {
+    while (queue.length) {
+      const job = queue.shift()
+      if (job) await job()
+    }
   }
-
-  // 逐条更新，避免单事务过大触发 P2024
-  for (const r of toUpdate) {
-    await prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })
-  }
-  for (const r of toCreate) {
-    await prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })
-  }
+  await Promise.all(Array.from({ length: workers }).map(() => run()))
 
   return Response.json({ ok: true, count: rows.length })
 }
