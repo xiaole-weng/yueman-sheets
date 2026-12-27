@@ -31,21 +31,31 @@ export async function POST(req: NextRequest) {
   })
   let nextIndex = (maxAgg._max.rowIndex ?? 0) + 1
 
-  const toUpdate = rows.filter(r => r && Number.isFinite(Number(r.id)) && Number(r.id) > 0)
-  const toCreate = rows.filter(r => !r || !Number.isFinite(Number(r.id)) || Number(r.id) <= 0)
+  const savedRows = new Array(rows.length)
+  const queue: Array<() => Promise<void>> = rows.map((r, index) => {
+    if (r && Number.isFinite(Number(r.id)) && Number(r.id) > 0) {
+      return async () => {
+        savedRows[index] = await prisma.excelRow.update({
+          where: { id: Number(r.id) },
+          data: { data: r.data },
+        })
+      }
+    }
+    const rowIndex = nextIndex++
+    return async () => {
+      savedRows[index] = await prisma.excelRow.create({
+        data: { sheetId: sheetId!, data: r.data, rowIndex },
+      })
+    }
+  })
 
-  const workers = 5
-  const queue: Array<() => Promise<any>> = [
-    ...toUpdate.map(r => () => prisma.excelRow.update({ where: { id: Number(r.id) }, data: { data: r.data } })),
-    ...toCreate.map(r => () => prisma.excelRow.create({ data: { sheetId: sheetId!, data: r.data, rowIndex: nextIndex++ } })),
-  ]
   async function run() {
     while (queue.length) {
       const job = queue.shift()
       if (job) await job()
     }
   }
-  await Promise.all(Array.from({ length: workers }).map(() => run()))
+  await Promise.all(Array.from({ length: 5 }).map(() => run()))
 
-  return Response.json({ ok: true, count: rows.length })
+  return Response.json({ ok: true, count: rows.length, ...(reason === 'paste' ? { rows: savedRows } : {}) })
 }

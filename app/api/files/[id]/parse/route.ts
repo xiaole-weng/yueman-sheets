@@ -191,6 +191,7 @@ async function parseFile(id: number) {
       let columns: { key: string; label: string }[] = []
       let rowIndex = 0
       let buffer: any[] = []
+      let nextRowIndex = 1
       let statusKeyDetected: string | null = null
       let statusDetected = false
       let dateKeys: Record<string, boolean> = {}
@@ -209,10 +210,11 @@ async function parseFile(id: number) {
 
       const flush = async () => {
         if (!buffer.length) return
-        const base = await prisma.excelRow.count({ where: { sheetId: sheet.id } })
+        const base = nextRowIndex
         await prisma.excelRow.createMany({
-          data: buffer.map((data, i) => ({ sheetId: sheet.id, rowIndex: base + i + 1, data })),
+          data: buffer.map((data, i) => ({ sheetId: sheet.id, rowIndex: base + i, data })),
         })
+        nextRowIndex += buffer.length
         buffer = []
       }
 

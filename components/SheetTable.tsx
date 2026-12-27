@@ -157,10 +157,12 @@ function loadFilterCacheFromSession(sheetId: number): FilterState | undefined {
 function saveUndoRedoToSession(sheetId: number, undo: UndoItem[], redo: UndoItem[]) {
   undoCache.set(sheetId, undo)
   redoCache.set(sheetId, redo)
-  try {
-    sessionStorage.setItem(`undo_${sheetId}`, JSON.stringify(undo))
-    sessionStorage.setItem(`redo_${sheetId}`, JSON.stringify(redo))
-  } catch {}
+  setTimeout(() => {
+    try {
+      sessionStorage.setItem(`undo_${sheetId}`, JSON.stringify(undo))
+      sessionStorage.setItem(`redo_${sheetId}`, JSON.stringify(redo))
+    } catch {}
+  }, 0)
 }
 
 function loadUndoRedoFromSession(sheetId: number): { undo: UndoItem[]; redo: UndoItem[] } {
@@ -398,7 +400,17 @@ export function SheetTable({
     const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
     updateRows(nextRows)
     await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]))
-    if (row._blank) return
+    if (row._blank) {
+      if (value === '' || value == null) return
+      await fetch('/api/rows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId, data: next.data }),
+      }).then(r => r.json()).then(d => {
+        if (d.row) updateRows([...rowsRef.current, d.row])
+      }).catch(() => {})
+      return
+    }
     await fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -819,28 +831,35 @@ export function SheetTable({
     if (r1 === r2 && c1 === c2) return alert('请先拖选多个单元格')
     const selRows = allRows.slice(r1, r2 + 1).filter(r => !r._blank)
     if (selRows.length === 0) return
+    const anchor = selRows[0]
+    const anchorCol = cols[c1]
+    if (!anchorCol) return
+
     const mergedText: string[] = []
-    const updates: { row: Row; nextData: Record<string, any> }[] = []
-    selRows.forEach((row, idx) => {
-      const nextData = { ...row.data }
+    selRows.forEach(row => {
       for (let ci = c1; ci <= c2; ci++) {
         const col = cols[ci]
-        if (!col) continue
-        const v = String(row.data[col.key] ?? '').trim()
-        if (v) mergedText.push(v)
-        if (!(idx === 0 && ci === c1)) nextData[col.key] = ''
+        const value = col ? String(row.data[col.key] ?? '').trim() : ''
+        if (value) mergedText.push(value)
       }
-      if (idx === 0) {
-        nextData[cols[c1].key] = mergedText.join(' ')
-        nextData.__merge = { r1, c1, r2, c2, rowId: row.id, colKey: cols[c1].key }
-      }
-      updates.push({ row, nextData })
     })
+    const merge = { r1, c1, r2, c2, rowId: anchor.id, colKey: anchorCol.key }
+    const updates = selRows.map((row, idx) => {
+      const nextData = { ...row.data, __merge: merge }
+      for (let ci = c1; ci <= c2; ci++) {
+        const col = cols[ci]
+        if (col && !(idx === 0 && ci === c1)) nextData[col.key] = ''
+      }
+      if (idx === 0) nextData[anchorCol.key] = mergedText.join(' ')
+      return { row, nextData }
+    })
+
     const prev = rowsRef.current
     pushUndoSnapshot(prev)
-    const nextRows = prev.map(r => {
-      const u = updates.find(x => x.row.id === r.id)
-      return u ? { ...r, data: u.nextData } : r
+    const updatesById = new Map(updates.map(update => [update.row.id, update.nextData]))
+    const nextRows = prev.map(row => {
+      const nextData = updatesById.get(row.id)
+      return nextData ? { ...row, data: nextData } : row
     })
     updateRows(nextRows)
     const affected = new Set(updates.map(u => u.row.id))
@@ -1107,7 +1126,10 @@ export function SheetTable({
     pushUndoSnapshot(prev)
 
     const existingRows = [...prev]
-    const payload: any[] = []
+    const rowPositions = new Map(prev.map((row, index) => [row.id, index]))
+    let nextRowIndex = prev.reduce((max, row) => Math.max(max, row.rowIndex), 0) + 1
+    let tempId = -Date.now()
+    const payload: Array<{ id: number | null; data: Record<string, any>; tempId?: number }> = []
     for (let i = 0; i < matrix.length; i++) {
       const targetRow = allRows[rowStart + i]
       const data: Record<string, any> = { ...(targetRow?.data || {}) }
@@ -1116,40 +1138,53 @@ export function SheetTable({
         const col = cols[colStart + j]
         if (!col) continue
         data[col.key] = matrix[i][j]
-        if (styleMatrix?.[i]?.[j]) {
-          styles[col.key] = styleMatrix[i][j]
-        }
+        if (styleMatrix?.[i]?.[j]) styles[col.key] = styleMatrix[i][j]
       }
       data.__styles = styles
       if (targetRow && !targetRow._blank) {
-        const idx = existingRows.findIndex(r => r.id === targetRow.id)
-        if (idx >= 0) existingRows[idx] = { ...existingRows[idx], data }
+        const index = rowPositions.get(targetRow.id)
+        if (index !== undefined) existingRows[index] = { ...existingRows[index], data }
         payload.push({ id: targetRow.id, data })
       } else {
-        payload.push({ id: null, data })
+        existingRows.push({ id: tempId, rowIndex: nextRowIndex++, data, version: 0 })
+        payload.push({ id: null, data, tempId })
+        tempId--
       }
     }
+
     updateRows(existingRows)
     const affected = new Set<number>()
     for (const p of payload) if (p.id) affected.add(p.id)
     void logSheetHistory('paste', prev, existingRows, affected)
 
-    setTimeout(() => {
-      const batches = chunk(payload, 100)
-      const queue: Array<() => Promise<any>> = batches.map(batch => () =>
-        fetch('/api/rows/batch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sheetId, rows: batch, reason: 'paste' }),
-        })
-      )
-      Promise.all(Array.from({ length: 2 }).map(async () => {
-        while (queue.length) {
-          const job = queue.shift()
-          if (job) await job()
-        }
-      }))
-    }, 0)
+    const queue = chunk(payload, 100).map(batch => async () => {
+      const res = await fetch('/api/rows/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId, rows: batch, reason: 'paste' }),
+      })
+      if (!res.ok) throw new Error('粘贴保存失败')
+      const result: any = await res.json().catch(() => ({}))
+      const savedRows: Row[] = Array.isArray(result.rows) ? result.rows : []
+      const replacements = new Map<number, Row>()
+      batch.forEach((item, index) => {
+        if (item.tempId !== undefined && savedRows[index]) replacements.set(item.tempId, savedRows[index])
+      })
+      if (replacements.size) {
+        updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
+      }
+    })
+
+    void Promise.all(Array.from({ length: 2 }).map(async () => {
+      while (queue.length) {
+        const job = queue.shift()
+        if (job) await job()
+      }
+    })).catch(() => {
+      rowsCache.delete(sheetId)
+      void loadAll(true)
+      alert('粘贴保存失败，请重试')
+    })
   }
 
   function moveSelectedRow(delta: number) {
@@ -1217,7 +1252,8 @@ export function SheetTable({
       if (isEditableTarget()) return
       const tag = (document.activeElement as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (!rootRef.current) return
+      const root = rootRef.current
+      if (!root || (e.target instanceof Node && root.contains(e.target))) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') copySelection()
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteAtSelection() }
       if (e.shiftKey && e.key === 'ArrowDown') { e.preventDefault(); moveSelectedRow(1) }

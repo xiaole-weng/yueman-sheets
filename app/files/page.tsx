@@ -37,8 +37,8 @@ export default function FilesPage() {
         return
       }
       const d: any = await res.json().catch(() => ({}))
-      if (d?.file?.id) {
-        await fetch(`/api/files/${d.file.id}/parse`, { method: 'POST' }).catch(() => {})
+      if (d?.fileId) {
+        await fetch(`/api/files/${d.fileId}/parse`, { method: 'POST' }).catch(() => {})
       }
       await load()
     } finally {

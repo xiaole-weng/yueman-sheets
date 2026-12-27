@@ -68,13 +68,21 @@ export default function HomePage() {
               {items.length === 0 ? null : (
                 <ul className="space-y-2">
                   {items.map(it => (
-                    <li key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                      <span className="text-base font-medium truncate">{it.title}</span>
+                    <li key={it.id} className="flex items-start justify-between gap-3 border-b border-slate-100 pb-2">
+                      <div className="min-w-0">
+                        <div className="text-base font-medium truncate">{it.title}</div>
+                        {it.note && <div className="text-sm text-slate-500 mt-0.5 break-words">{it.note}</div>}
+                        {it.createdAt && (
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            共享时间：{new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                          </div>
+                        )}
+                      </div>
                       {it.type === 'link' && it.url && (
-                        <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base shrink-0">打开</a>
+                        <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base shrink-0 pt-0.5">打开</a>
                       )}
                       {it.type === 'file' && it.fileId && (
-                        <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base shrink-0">下载</a>
+                        <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base shrink-0 pt-0.5">下载</a>
                       )}
                     </li>
                   ))}
