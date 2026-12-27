@@ -17,6 +17,7 @@ export default function FilesPage() {
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [isAdmin, setIsAdmin] = useState(false)
+  const [owners, setOwners] = useState<Array<{ id: number; username: string }>>([])
   const [ownerFilter, setOwnerFilter] = useState('all')
   const [error, setError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -30,6 +31,7 @@ export default function FilesPage() {
       if (!res.ok) throw new Error(d?.error || '文件列表加载失败')
       setFiles(Array.isArray(d?.files) ? d.files : [])
       setIsAdmin(Boolean(d?.canViewAll))
+      setOwners(Array.isArray(d?.owners) ? d.owners : [])
     } catch (e: any) {
       setError(e?.message || '文件列表加载失败，请刷新重试')
     } finally {
@@ -83,20 +85,19 @@ export default function FilesPage() {
     a.remove()
   }
 
-  const owners = Array.from(new Map(files.map(file => [file.ownerId, file.ownerName || `用户 ${file.ownerId}`])).entries())
   const visibleFiles = ownerFilter === 'all' ? files : files.filter(file => String(file.ownerId) === ownerFilter)
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">
       <div className="flex items-center gap-3 flex-wrap">
-        <div className="mr-auto">
+        <div className="w-full">
           <h1 className="text-2xl font-bold text-slate-900">文件</h1>
           <p className="text-sm text-slate-500 mt-0.5">{isAdmin ? '查看并管理所有用户上传的数据' : '管理你上传的表格文件'}</p>
         </div>
         {isAdmin && (
           <select value={ownerFilter} onChange={e => setOwnerFilter(e.target.value)} className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-700">
-            <option value="all">全部用户（{files.length}）</option>
-            {owners.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            <option value="all">全部用户（{owners.length}）</option>
+            {owners.map(owner => <option key={owner.id} value={owner.id}>{owner.username}</option>)}
           </select>
         )}
         <input ref={inputRef} type="file" accept=".xlsx,.xls,.zip" className="hidden" onChange={onUpload} />

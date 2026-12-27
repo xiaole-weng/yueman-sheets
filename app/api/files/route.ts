@@ -5,7 +5,7 @@ import { requireUser } from '@/lib/auth'
 export async function GET() {
   const user = await requireUser()
   const isAdmin = user.role === 'admin' || user.role === 'super_admin'
-  const where: any = { deletedAt: null, NOT: { fileName: { startsWith: '__' } } }
+  const where: any = { deletedAt: null, fileName: { not: '__office__' } }
   if (!isAdmin) where.ownerId = user.id
   const [files, owners] = await Promise.all([
     prisma.excelFile.findMany({
@@ -23,6 +23,7 @@ export async function GET() {
   ])
   const ownerNames = new Map(owners.map(owner => [owner.id, owner.username]))
   return Response.json({
+    owners: isAdmin ? owners : [],
     files: files.map(file => ({
       ...file,
       ownerName: isAdmin ? ownerNames.get(file.ownerId) || `用户 ${file.ownerId}` : user.username,

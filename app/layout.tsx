@@ -1,6 +1,7 @@
 import './globals.css'
 import Link from 'next/link'
 import { getSession } from '@/lib/auth'
+import SidebarNav from '@/components/SidebarNav'
 
 export const metadata = {
   title: '云端表格',
@@ -9,11 +10,11 @@ export const metadata = {
 export const dynamic = 'force-dynamic'
 
 const MENU = [
-  { label: '首页', mark: '首', href: '/', newTab: false },
-  { label: '文件', mark: '文', href: '/files', newTab: false },
-  { label: '个人日志+黑名单', mark: '志', href: '/api/sso/redirect?to=log', newTab: true },
-  { label: '费用明细+月满', mark: '费', href: '/api/sso/redirect?to=fee', newTab: true },
-  { label: '共享', mark: '享', href: '/share', newTab: false },
+  { label: '首页', href: '/', newTab: false },
+  { label: '文件', href: '/files', newTab: false },
+  { label: '个人日志+黑名单', href: '/api/sso/redirect?to=log', newTab: true },
+  { label: '费用明细+月满', href: '/api/sso/redirect?to=fee', newTab: true },
+  { label: '共享', href: '/share', newTab: false },
 ]
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
@@ -55,33 +56,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               </div>
             </div>
 
-            <nav className="flex-1 overflow-y-auto px-3 py-5">
-              <div className="px-3 pb-2 text-[11px] font-semibold tracking-[0.18em] text-slate-400">工作空间</div>
-              <div className="space-y-1.5">
-                {MENU.map(m => (
-                  <a
-                    key={m.href}
-                    href={m.href}
-                    target={m.newTab ? '_blank' : undefined}
-                    rel={m.newTab ? 'noopener noreferrer' : undefined}
-                    className="group flex items-center gap-3 rounded-xl px-3 py-2.5 text-slate-600 hover:bg-blue-50 hover:text-blue-700 transition-all duration-150"
-                  >
-                    <span className="w-9 h-9 shrink-0 rounded-lg bg-slate-100 text-slate-500 group-hover:bg-white group-hover:text-blue-600 flex items-center justify-center text-xs font-semibold shadow-sm transition-colors">
-                      {m.mark}
-                    </span>
-                    <span className="text-sm font-medium">{m.label}</span>
-                    <span className="ml-auto w-1.5 h-1.5 rounded-full bg-transparent group-hover:bg-blue-500 transition-colors" />
-                  </a>
-                ))}
-                {user.role === 'super_admin' && (
-                  <Link href="/admin" className="group flex items-center gap-3 rounded-xl px-3 py-2.5 text-slate-600 hover:bg-blue-50 hover:text-blue-700 transition-all duration-150">
-                    <span className="w-9 h-9 shrink-0 rounded-lg bg-slate-100 text-slate-500 group-hover:bg-white group-hover:text-blue-600 flex items-center justify-center text-xs font-semibold shadow-sm transition-colors">管</span>
-                    <span className="text-sm font-medium">管理</span>
-                    <span className="ml-auto w-1.5 h-1.5 rounded-full bg-transparent group-hover:bg-blue-500 transition-colors" />
-                  </Link>
-                )}
-              </div>
-            </nav>
+            <SidebarNav items={MENU} showAdmin={user.role === 'super_admin'} />
 
             <div className="p-4 border-t border-slate-100">
               <form action="/api/auth/logout" method="post">
