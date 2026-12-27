@@ -54,17 +54,17 @@ export default function HomePage() {
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-          <div className="text-lg font-semibold text-slate-700 mb-3">共享</div>
-          {items.length === 0 ? <div className="h-40" /> : (
-            <ul className="space-y-2 max-h-64 overflow-auto">
+          <div className="text-lg font-semibold text-slate-700 mb-2">共享</div>
+          {items.length === 0 ? <div className="h-16" /> : (
+            <ul className="space-y-1 max-h-32 overflow-auto">
               {items.map(it => (
-                <li key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                  <span className="text-base truncate">{it.title}</span>
+                <li key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
+                  <span className="text-sm truncate">{it.title}</span>
                   {it.type === 'link' && it.url && (
-                    <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-sm shrink-0">打开</a>
+                    <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-xs shrink-0">打开</a>
                   )}
                   {it.type === 'file' && it.fileId && (
-                    <a href={`/api/files/${it.fileId}`} download className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm shrink-0">下载</a>
+                    <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-xs shrink-0">下载</a>
                   )}
                 </li>
               ))}

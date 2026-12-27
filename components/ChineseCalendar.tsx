@@ -127,9 +127,9 @@ export default function ChineseCalendar() {
         })}
       </div>
 
-      <div className="mt-4 pt-3 border-t border-slate-100 text-base text-slate-600">
-        <div>农历 {lunarToday.month}{lunarToday.day} · {lunarToday.yearGanZhi}年</div>
-        {todayFestival && <div className="mt-1 text-emerald-600">今日节日：{todayFestival}</div>}
+      <div className="mt-4 pt-3 border-t border-slate-100 text-slate-700">
+        <div className="text-lg font-semibold">农历 {lunarToday.month}{lunarToday.day} · {lunarToday.yearGanZhi}年</div>
+        {todayFestival && <div className="mt-1 text-lg font-bold text-emerald-600">今日节日：{todayFestival}</div>}
       </div>
     </div>
   )

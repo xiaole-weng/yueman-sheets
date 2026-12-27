@@ -880,9 +880,11 @@ export function SheetTable({
   }
 
   async function openHistory() {
-    const res = await fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=200`)
+    const since = Date.now() - 1000 * 60 * 60 * 24 * 180
+    const res = await fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=500`)
     const data = res.ok ? await res.json().catch(() => ({})) : {}
-    const list = Array.isArray(data.list) ? data.list : []
+    let list = Array.isArray(data.list) ? data.list : []
+    list = list.filter((h: any) => new Date(h.changedAt).getTime() >= since)
     list.sort((a, b) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
     setHistory(list)
     setHistoryOpen(true)
@@ -1117,8 +1119,7 @@ export function SheetTable({
           if (job) await job()
         }
       })).then(() => {
-        rowsCache.delete(sheetId)
-        loadAll(true)
+        setTimeout(() => { loadAll(true).catch(() => {}) }, 800)
       })
     }, 0)
   }
@@ -1248,7 +1249,15 @@ export function SheetTable({
                     {changes.length > 0 && <span className="text-gray-500 ml-2">（{changes.length} 行）</span>}
                     {changes.slice(0, 2).map((c: any) => (
                       <span key={c.id} className="text-xs text-gray-400 block">
-                        行 {c.id}：{Object.keys(c.nextData || {}).slice(0, 3).map(k => `${k}=${String(c.nextData?.[k] ?? '')}`).join(', ')}
+                        行 {c.id}：
+                        {Object.keys(c.nextData || {})
+                          .filter(k => !k.startsWith('__'))
+                          .slice(0, 3)
+                          .map(k => {
+                            const label = cols.find(col => col.key === k)?.label || k
+                            return `${label}=${String(c.nextData?.[k] ?? '')}`
+                          })
+                          .join(', ')}
                       </span>
                     ))}
                   </span>

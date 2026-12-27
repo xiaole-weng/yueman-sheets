@@ -25,21 +25,23 @@ export async function POST(req: NextRequest) {
     return Response.json({ ok: true, restored: snap.clearedRows.length })
   }
 
-  // 批量 changes 快照恢复（edit-cell / paste / delete-rows / clear-cells / merge / color）
   if (tableName === 'ExcelSheet' && Array.isArray(snap?.changes)) {
-    const restored: number[] = []
-    await prisma.$transaction(
-      snap.changes.map((c: any) => {
-        if (!c?.id) return null
-        const data = c.prevData ?? c.nextData ?? {}
-        restored.push(Number(c.id))
-        return prisma.excelRow.update({
-          where: { id: Number(c.id) },
-          data: { data, version: { increment: 1 } },
+    let restored = 0
+    let skipped = 0
+    for (const c of snap.changes) {
+      if (!c?.id) { skipped++; continue }
+      const id = Number(c.id)
+      try {
+        const cur = await prisma.excelRow.findUnique({ where: { id } })
+        if (!cur) { skipped++; continue }
+        await prisma.excelRow.update({
+          where: { id },
+          data: { data: c.prevData ?? c.nextData ?? {}, version: { increment: 1 } },
         })
-      }).filter(Boolean) as any[]
-    )
-    return Response.json({ ok: true, restored: restored.length })
+        restored++
+      } catch { skipped++ }
+    }
+    return Response.json({ ok: true, restored, skipped })
   }
 
   const modelMap: Record<string, any> = {
@@ -54,10 +56,7 @@ export async function POST(req: NextRequest) {
   if (!current) return Response.json({ error: '记录不存在' }, { status: 404 })
 
   const candidate =
-    snap?.data ??
-    snap?.prevData ??
-    snap?.nextData ??
-    snap?.currentData ??
+    snap?.data ?? snap?.prevData ?? snap?.nextData ?? snap?.currentData ??
     (snap && typeof snap === 'object' && ('col_status' in snap || 'col_0' in snap) ? snap : null)
 
   if (!candidate || typeof candidate !== 'object') {
