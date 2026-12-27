@@ -294,6 +294,8 @@ export function SheetTable({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialFilter?.sortDir || 'asc')
   const [viewers, setViewers] = useState<Array<{ userId: number; username: string; role: string }>>([])
   const [me, setMe] = useState<{ id: number; username: string; role: string } | null>(null)
+  const [actionMenu, setActionMenu] = useState<{ x: number; y: number; rowId: number; colKey: string | null } | null>(null)
+  const [mobileEdit, setMobileEdit] = useState<{ rowId: number; colKey: string | null; drafts: Record<string, string> } | null>(null)
 
   const appliedViewRef = useRef(0)
   const skipSigRef = useRef('')
@@ -315,6 +317,8 @@ export function SheetTable({
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
   const draggingStartRef = useRef<{ row: number; col: number } | null>(null)
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const longPressPointRef = useRef<{ x: number; y: number } | null>(null)
 
   rowsRef.current = rows
 
@@ -513,6 +517,10 @@ export function SheetTable({
   useEffect(() => {
     historyOpenRef.current = historyOpen
   }, [historyOpen])
+
+  useEffect(() => () => {
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
+  }, [])
 
   function applyChangedRows(changed: any[]) {
     if (!changed.length) return
@@ -837,7 +845,8 @@ export function SheetTable({
   }
 
   function displayValue(key: string, v: any) {
-    const showColumnYear = yearCols[key] ?? showYear
+    // 年份只按列设置，未开启的日期列始终隐藏年份
+    const showColumnYear = yearCols[key] === true
     if (!showColumnYear && typeof v === 'string' && /^\d{4}[\/\-]\d{2}[\/\-]\d{2}/.test(v)) return v.slice(5)
     return v ?? ''
   }
@@ -1595,6 +1604,137 @@ export function SheetTable({
     setFormulaDraft(null)
   }
 
+  function openActionMenu(x: number, y: number, row: Row, colKey: string | null) {
+    const rowIndex = allRows.findIndex(item => item.id === row.id)
+    setSelectedRow(row.id)
+    setSelectedCol(colKey)
+    setAllSelected(false)
+    if (colKey) {
+      const colIndex = cols.findIndex(col => col.key === colKey)
+      setSelectedRows(new Set())
+      setRangeSel(rowIndex >= 0 && colIndex >= 0
+        ? { rowA: rowIndex, rowB: rowIndex, colA: colIndex, colB: colIndex }
+        : null)
+    } else {
+      setSelectedRows(new Set([row.id]))
+      setRangeSel(null)
+    }
+    setActionMenu({
+      x: Math.max(8, Math.min(x, window.innerWidth - 196)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 240)),
+      rowId: row.id,
+      colKey,
+    })
+  }
+
+  function clearLongPress() {
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
+    longPressTimerRef.current = null
+    longPressPointRef.current = null
+  }
+
+  function startLongPress(e: React.TouchEvent, row: Row, colKey: string | null) {
+    const touch = e.touches[0]
+    if (!touch) return
+    clearLongPress()
+    const point = { x: touch.clientX, y: touch.clientY }
+    longPressPointRef.current = point
+    longPressTimerRef.current = setTimeout(() => {
+      openActionMenu(point.x, point.y, row, colKey)
+      navigator.vibrate?.(30)
+      clearLongPress()
+    }, 550)
+  }
+
+  function moveLongPress(e: React.TouchEvent) {
+    const start = longPressPointRef.current
+    const touch = e.touches[0]
+    if (!start || !touch) return
+    if (Math.abs(touch.clientX - start.x) > 10 || Math.abs(touch.clientY - start.y) > 10) clearLongPress()
+  }
+
+  async function pasteFromActionMenu() {
+    setActionMenu(null)
+    if (copiedRef.current) {
+      await pasteAtSelection()
+      return
+    }
+    let text = ''
+    try { text = await navigator.clipboard.readText() } catch {}
+    if (!text) text = prompt('请在这里粘贴要填入的内容') || ''
+    if (text) await pasteAtSelection(text)
+  }
+
+  function clearFromActionMenu() {
+    const target = actionMenu
+    setActionMenu(null)
+    if (!target || readOnly) return
+    const row = allRows.find(item => item.id === target.rowId)
+    if (!row) return
+    if (target.colKey) void saveCell(row, target.colKey, '')
+    else void clearRow(row)
+  }
+
+  function openMobileEditor() {
+    const target = actionMenu
+    setActionMenu(null)
+    if (!target || readOnly) return
+    const row = allRows.find(item => item.id === target.rowId)
+    if (!row) return
+    const keys = target.colKey ? [target.colKey] : cols.map(col => col.key)
+    setMobileEdit({
+      rowId: row.id,
+      colKey: target.colKey,
+      drafts: Object.fromEntries(keys.map(key => [key, String(row.data[key] ?? '')])),
+    })
+  }
+
+  async function saveMobileEditor() {
+    if (!mobileEdit || readOnly) return
+    const row = allRows.find(item => item.id === mobileEdit.rowId)
+    if (!row) { setMobileEdit(null); return }
+    const changedKeys = Object.keys(mobileEdit.drafts).filter(key => String(row.data[key] ?? '') !== mobileEdit.drafts[key])
+    if (!changedKeys.length) { setMobileEdit(null); return }
+    const prev = rowsRef.current
+    const nextData = { ...row.data }
+    changedKeys.forEach(key => { nextData[key] = mobileEdit.drafts[key] })
+    savingRef.current += 1
+    try {
+      if (row._blank) {
+        const res = await fetch('/api/rows', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, data: nextData }),
+        })
+        const data: any = await res.json().catch(() => ({}))
+        if (!res.ok || !data.row) throw new Error(data?.error || '保存失败')
+        const nextRows = [...rowsRef.current, data.row]
+        updateRows(nextRows)
+        const undoItem = pushUndoSnapshot(prev)
+        await logSheetHistory('edit-cell', prev, nextRows, new Set([data.row.id]), undoItem)
+        setSelectedRow(data.row.id)
+      } else {
+        const undoItem = pushUndoSnapshot(prev)
+        const nextRows = prev.map(item => item.id === row.id ? { ...item, data: nextData } : item)
+        updateRows(nextRows)
+        await logSheetHistory('edit-cell', prev, nextRows, new Set([row.id]), undoItem)
+        const res = await fetch(`/api/rows/${row.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: nextData, version: row.version }),
+        })
+        const data: any = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data?.error === '冲突' ? '该行刚被其他人修改，请重新打开后再试' : data?.error || '保存失败')
+        if (data.row) updateRows(rowsRef.current.map(item => item.id === data.row.id ? data.row : item))
+      }
+      setMobileEdit(null)
+    } catch (e: any) {
+      alert(e?.message || '修改保存失败，请重试')
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+    }
+  }
+
   function copySelection() {
     if (rangeSel) {
       const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
@@ -1622,7 +1762,7 @@ export function SheetTable({
       return
     }
     if (selectedRow == null) return
-    const row = rowsRef.current.find(r => r.id === selectedRow)
+    const row = rowsRef.current.find(r => r.id === selectedRow) || allRows.find(r => r.id === selectedRow)
     if (!row) return
     if (selectedCol) {
       const val = String(row.data[selectedCol] ?? '').replace(/[\r\n]+/g, ' ')
@@ -1959,9 +2099,18 @@ export function SheetTable({
       </div>
       <div className="toolbar flex items-center gap-2 flex-wrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm">
         <input value={query} onChange={e => handleQueryChange(e.target.value)} placeholder="查找全部内容（自动清除筛选）" className="w-56 rounded-md border border-slate-300 px-3 py-1.5 text-[14px] outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-        <label className="flex items-center gap-1.5 rounded-md bg-slate-50 px-2 py-1.5 text-[14px] text-slate-600" title="设置默认年份显示；日期列可在列菜单中单独覆盖">
-          <input type="checkbox" checked={showYear} onChange={e => setShowYear(e.target.checked)} />
-          默认显示年份
+        <label className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[14px] ${selectedCol ? 'bg-blue-50 text-blue-700' : 'bg-slate-50 text-slate-400'}`} title="先点击表头或单元格选择一列，再单独设置该列是否显示年份">
+          <input
+            type="checkbox"
+            disabled={!selectedCol}
+            checked={selectedCol ? yearCols[selectedCol] === true : false}
+            onChange={e => {
+              if (!selectedCol) return
+              const key = selectedCol
+              setYearCols(prev => ({ ...prev, [key]: e.target.checked }))
+            }}
+          />
+          {selectedCol ? `当前列显示年份` : '选择列后设置年份'}
         </label>
         <button onClick={clearAllFilters} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">清除筛选</button>
         {!readOnly && <button onClick={addRow} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">+ 新增行</button>}
@@ -2137,7 +2286,7 @@ export function SheetTable({
                               <label className="mb-2 flex items-center gap-2 rounded-md bg-blue-50 px-2 py-1.5 text-xs font-medium text-blue-700">
                                 <input
                                   type="checkbox"
-                                  checked={yearCols[c.key] ?? showYear}
+                                  checked={yearCols[c.key] === true}
                                   onChange={e => setYearCols(prev => ({ ...prev, [c.key]: e.target.checked }))}
                                 />
                                 此列显示年份（仅影响本列）
@@ -2324,6 +2473,15 @@ export function SheetTable({
                   <tr key={r.id} style={{ ...rowStyle(r), height: ROW_H }}>
                     <td
                       tabIndex={0}
+                      onTouchStart={e => startLongPress(e, r, null)}
+                      onTouchMove={moveLongPress}
+                      onTouchEnd={clearLongPress}
+                      onTouchCancel={clearLongPress}
+                      onContextMenu={e => {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        openActionMenu(e.clientX, e.clientY, r, null)
+                      }}
                       onMouseDown={(e) => {
                         e.stopPropagation()
                         if (e.ctrlKey || e.metaKey) {
@@ -2376,6 +2534,15 @@ export function SheetTable({
                           rowSpan={rowSpan}
                           style={{ ...cellStyle(r, c.key), border: '1px solid #000' }}
                           className={`p-1 relative select-none ${isCellSel || isRowSel || isColSel || inRange ? orangeBox : ''}`}
+                          onTouchStart={e => startLongPress(e, r, c.key)}
+                          onTouchMove={moveLongPress}
+                          onTouchEnd={clearLongPress}
+                          onTouchCancel={clearLongPress}
+                          onContextMenu={e => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            openActionMenu(e.clientX, e.clientY, r, c.key)
+                          }}
                           onMouseDown={(e) => {
                             if (e.button !== 0) return
                             e.stopPropagation()
@@ -2453,6 +2620,62 @@ export function SheetTable({
           </table>
         </div>
       </div>
+
+      {actionMenu && (
+        <div className="fixed inset-0 z-[90] bg-black/10" onClick={() => setActionMenu(null)} onContextMenu={e => e.preventDefault()}>
+          <div
+            className="absolute w-48 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl"
+            style={{ left: actionMenu.x, top: actionMenu.y }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="border-b border-slate-100 px-3 pb-2 pt-1 text-[14px] font-semibold text-slate-700">
+              {actionMenu.colKey ? cols.find(col => col.key === actionMenu.colKey)?.label || '单元格' : '整行操作'}
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2 text-[14px]">
+              <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
+              {!readOnly && <button className="rounded-xl bg-red-50 px-3 py-3 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除内容</button>}
+              {!readOnly && <button className="rounded-xl bg-blue-600 px-3 py-3 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改内容</button>}
+            </div>
+            <button className="mt-2 w-full rounded-lg py-1.5 text-xs text-slate-400" onClick={() => setActionMenu(null)}>取消</button>
+          </div>
+        </div>
+      )}
+
+      {mobileEdit && (
+        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/40 sm:items-center sm:p-4">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+              <div>
+                <div className="text-base font-bold text-slate-800">修改{mobileEdit.colKey ? '单元格' : '整行'}内容</div>
+                <div className="mt-0.5 text-xs text-slate-500">修改完成后点击保存</div>
+              </div>
+              <button className="rounded-full bg-slate-100 px-3 py-1.5 text-slate-500" onClick={() => setMobileEdit(null)}>关闭</button>
+            </div>
+            <div className="space-y-4 overflow-auto p-5">
+              {Object.keys(mobileEdit.drafts).map(key => {
+                const col = cols.find(item => item.key === key)
+                return (
+                  <label key={key} className="block text-[14px]">
+                    <span className="mb-1.5 block font-semibold text-slate-700">{col?.label || key}</span>
+                    <textarea
+                      rows={mobileEdit.colKey ? 4 : 2}
+                      autoFocus={mobileEdit.colKey === key}
+                      value={mobileEdit.drafts[key]}
+                      onChange={e => setMobileEdit(prev => prev ? { ...prev, drafts: { ...prev.drafts, [key]: e.target.value } } : prev)}
+                      className="w-full resize-y rounded-xl border border-slate-300 px-3 py-2.5 text-[16px] leading-6 text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    />
+                  </label>
+                )
+              })}
+            </div>
+            <div className="grid grid-cols-2 gap-3 border-t border-slate-200 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <button className="rounded-xl border border-slate-300 py-3 text-[15px] font-medium text-slate-600" onClick={() => setMobileEdit(null)}>取消</button>
+              <button className="rounded-xl bg-blue-600 py-3 text-[15px] font-semibold text-white active:bg-blue-700" onClick={() => void saveMobileEditor()}>保存修改</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
