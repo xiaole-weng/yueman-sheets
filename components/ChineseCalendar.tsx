@@ -7,14 +7,12 @@ const LUNAR_DAYS = ['初一','初二','初三','初四','初五','初六','初�
 const GAN = ['甲','乙','丙','丁','戊','己','庚','辛','壬','癸']
 const ZHI = ['子','丑','寅','卯','辰','巳','午','未','申','酉','戌','亥']
 
-// 公历固定节日
 const SOLAR_FESTIVALS: Record<string, string> = {
   '1-1': '元旦', '2-14': '情人节', '3-8': '妇女节', '3-12': '植树节',
   '4-1': '愚人节', '5-1': '劳动节', '5-4': '青年节', '6-1': '儿童节',
   '7-1': '建党节', '8-1': '建军节', '9-10': '教师节', '10-1': '国庆节',
   '11-11': '双十一', '12-24': '平安夜', '12-25': '圣诞节', '12-27': '防范流行病国际日',
 }
-// 农历固定节日（月-日）
 const LUNAR_FESTIVALS: Record<string, string> = {
   '1-1': '春节', '1-15': '元宵节', '5-5': '端午节', '7-7': '七夕', '8-15': '中秋节', '9-9': '重阳节', '12-8': '腊八节',
 }
@@ -109,7 +107,7 @@ export default function ChineseCalendar() {
       </div>
       <div className="grid grid-cols-7 gap-1">
         {cells.map((d, i) => {
-          if (!d) return <div key={i} className="h-16" />
+          if (!d) return <div key={i} className="h-20" />
           const isToday = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate()
           const l = getLunar(d)
           const fest = festivalOf(d)
@@ -117,18 +115,18 @@ export default function ChineseCalendar() {
           return (
             <div
               key={i}
-              className={`h-16 rounded-lg flex flex-col items-center justify-center text-sm ${isToday ? 'bg-emerald-500 text-white font-bold' : 'hover:bg-slate-100'}`}
+              className={`h-20 rounded-lg flex flex-col items-center justify-center ${isToday ? 'bg-emerald-500 text-white' : 'hover:bg-slate-100'}`}
               title={fest || l.day}
             >
-              <span className={`text-base ${isToday ? '' : isRed ? 'text-red-500' : 'text-slate-800'}`}>{d.getDate()}</span>
-              <span className={`text-xs ${isToday ? 'text-white' : fest ? 'text-emerald-600' : 'text-slate-400'}`}>{fest || l.day}</span>
+              <span className={`text-xl font-bold ${isToday ? '' : isRed ? 'text-red-500' : 'text-slate-800'}`}>{d.getDate()}</span>
+              <span className={`text-sm ${isToday ? 'text-white font-semibold' : fest ? 'text-emerald-600 font-semibold' : 'text-slate-500'}`}>{fest || l.day}</span>
             </div>
           )
         })}
       </div>
 
       <div className="mt-4 pt-3 border-t border-slate-100 text-slate-700">
-        <div className="text-lg font-semibold">农历 {lunarToday.month}{lunarToday.day} · {lunarToday.yearGanZhi}年</div>
+        <div className="text-lg font-bold">农历 {lunarToday.month}{lunarToday.day} · {lunarToday.yearGanZhi}年</div>
         {todayFestival && <div className="mt-1 text-lg font-bold text-emerald-600">今日节日：{todayFestival}</div>}
       </div>
     </div>

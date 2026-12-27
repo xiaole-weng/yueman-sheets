@@ -56,15 +56,15 @@ export default function HomePage() {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
           <div className="text-lg font-semibold text-slate-700 mb-2">共享</div>
           {items.length === 0 ? <div className="h-16" /> : (
-            <ul className="space-y-1 max-h-32 overflow-auto">
+            <ul className="space-y-2 max-h-24 overflow-auto">
               {items.map(it => (
-                <li key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
-                  <span className="text-sm truncate">{it.title}</span>
+                <li key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                  <span className="text-base font-medium truncate">{it.title}</span>
                   {it.type === 'link' && it.url && (
-                    <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-xs shrink-0">打开</a>
+                    <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base shrink-0">打开</a>
                   )}
                   {it.type === 'file' && it.fileId && (
-                    <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-xs shrink-0">下载</a>
+                    <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base shrink-0">下载</a>
                   )}
                 </li>
               ))}
@@ -83,24 +83,24 @@ export default function HomePage() {
           <div className="text-lg font-semibold text-slate-700 mb-3">备忘录</div>
           <div className="flex gap-2 mb-3">
             <input
-              className="border border-slate-300 rounded-lg p-3 flex-1 text-base"
+              className="border border-slate-300 rounded-lg p-3 flex-1 text-lg"
               placeholder="输入备忘内容"
               value={memoText}
               onChange={e => setMemoText(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') addMemo() }}
             />
-            <button onClick={addMemo} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-base">添加</button>
+            <button onClick={addMemo} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-lg">添加</button>
           </div>
           {memos.length > 0 ? (
             <ul className="space-y-2 max-h-48 overflow-auto">
               {memos.map(m => (
-                <li key={m.id} className="flex items-center justify-between gap-2 text-base bg-slate-50 rounded-lg px-3 py-2">
+                <li key={m.id} className="flex items-center justify-between gap-2 text-lg bg-slate-50 rounded-lg px-3 py-2">
                   <span className="break-words">{m.text}</span>
-                  <button onClick={() => delMemo(m.id)} className="text-red-500 text-sm shrink-0">删除</button>
+                  <button onClick={() => delMemo(m.id)} className="text-red-500 text-base shrink-0">删除</button>
                 </li>
               ))}
             </ul>
-          ) : <div className="text-sm text-slate-400">暂无备忘</div>}
+          ) : <div className="text-base text-slate-400">暂无备忘</div>}
         </div>
       </div>
     </div>

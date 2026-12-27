@@ -5,13 +5,16 @@ import { requireUser } from '@/lib/auth'
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
-  const file = await prisma.excelFile.findUnique({ where: { id } })
+  const file = await prisma.excelFile.findUnique({
+    where: { id },
+    include: { sheets: { orderBy: { sortOrder: 'asc' } } },
+  })
   if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
 
   const isDownload = req.nextUrl.searchParams.get('download') === '1'
-  const raw = file.data ? Buffer.from(new Uint8Array(file.data)) : Buffer.alloc(0)
   if (isDownload) {
+    const raw = file.data ? Buffer.from(new Uint8Array(file.data)) : Buffer.alloc(0)
     const isZip = file.fileType === 'zip' || file.fileName.toLowerCase().endsWith('.zip')
     return new Response(raw, {
       headers: {
@@ -27,7 +30,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
-  const file = await prisma.excelFile.findUnique({ where: { id }, include: { sheets: true } })
+  const file = await prisma.excelFile.findUnique({ where: { id } })
   if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
   if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
   await prisma.excelFile.update({ where: { id }, data: { deletedAt: new Date() } })

@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { SheetTable } from '@/components/SheetTable'
-import HideSidebar from './HideSidebar'
 
 export default function FileDetailPage() {
   const params = useParams()
@@ -12,20 +11,23 @@ export default function FileDetailPage() {
   const [pages, setPages] = useState<any[]>([])
   const [activePage, setActivePage] = useState<number | null>(null)
   const [meName, setMeName] = useState('')
+  const [meRole, setMeRole] = useState('')
   const initialized = useRef(false)
 
   async function loadFile() {
     const res = await fetch(`/api/files/${id}`)
-    if (res.ok) {
-      const data = await res.json()
-      setFile(data.file)
-      if (!initialized.current && data.file.sheets?.[0]) {
-        setSheetId(data.file.sheets[0].id)
-        initialized.current = true
-      }
-      if (data.file.parseStatus !== 'done') {
-        fetch(`/api/files/${id}/parse`, { method: 'POST' }).catch(() => {})
-      }
+    if (!res.ok) return
+    const data = await res.json().catch(() => ({}))
+    const f = data?.file
+    if (!f) return
+    setFile(f)
+    const sheets = Array.isArray(f.sheets) ? f.sheets : []
+    if (!initialized.current && sheets[0]) {
+      setSheetId(sheets[0].id)
+      initialized.current = true
+    }
+    if (f.parseStatus !== 'done') {
+      fetch(`/api/files/${id}/parse`, { method: 'POST' }).catch(() => {})
     }
   }
 
@@ -41,8 +43,8 @@ export default function FileDetailPage() {
     loadFile()
     loadPages()
     const timer = setInterval(() => {
-      if (!file || file.parseStatus === 'parsing' || file.parseStatus === 'pending' || file.parseStatus === 'error') loadFile()
-    }, 2000)
+      if (!file || file.parseStatus !== 'done') loadFile()
+    }, 1500)
     return () => clearInterval(timer)
   }, [id, file?.parseStatus])
 
@@ -50,9 +52,31 @@ export default function FileDetailPage() {
     fetch('/api/auth/me')
       .then(r => r.ok ? r.json() : { user: null })
       .then((d: any) => {
-        if (d?.user?.username) setMeName(d.user.username)
+        const u = d?.user
+        if (u?.username) setMeName(u.username)
+        if (u?.role) setMeRole(u.role)
       })
       .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    const aside = document.getElementById('app-sidebar')
+    const main = document.getElementById('app-main')
+    const parent = main?.parentElement
+    if (aside) aside.style.display = 'none'
+    if (parent) parent.style.display = 'block'
+    if (main) {
+      main.style.width = '100%'
+      main.style.padding = '0'
+    }
+    return () => {
+      if (aside) aside.style.display = ''
+      if (parent) parent.style.display = ''
+      if (main) {
+        main.style.width = ''
+        main.style.padding = ''
+      }
+    }
   }, [])
 
   async function addPage() {
@@ -89,8 +113,17 @@ export default function FileDetailPage() {
   }
 
   if (!file) return <div className="p-6">加载中…</div>
-  const sheet = file.sheets?.find((s: any) => s.id === sheetId)
+  const sheets = Array.isArray(file.sheets) ? file.sheets : []
+  const sheet = sheets.find((s: any) => s.id === sheetId)
   const page = pages.find(p => p.id === activePage)
+
+  const parseColumns = (cols: any) => {
+    if (Array.isArray(cols)) return cols
+    if (typeof cols === 'string') {
+      try { const arr = JSON.parse(cols); return Array.isArray(arr) ? arr : [] } catch { return [] }
+    }
+    return []
+  }
 
   const defaultPageColumns = Array.from({ length: 10 }).map((_, i) => ({
     key: `col${i}`,
@@ -100,7 +133,12 @@ export default function FileDetailPage() {
 
   return (
     <div className="p-4 space-y-3">
-      <HideSidebar username={meName} />
+      <div className="w-full h-12 bg-gradient-to-r from-blue-900 to-blue-700 text-white flex items-center px-4 shadow">
+        <span className="text-sm font-medium">{meName || '用户'}</span>
+        <span className="ml-2 text-xs opacity-80">
+          {meRole === 'super_admin' ? '超级管理员' : meRole === 'admin' ? '管理员' : '普通用户'}
+        </span>
+      </div>
 
       <div className="flex items-center justify-between">
         <h1 className="text-lg font-bold">{file.fileName}</h1>
@@ -113,7 +151,7 @@ export default function FileDetailPage() {
       {file.parseStatus === 'pending' && <div className="text-sm text-slate-500">等待解析…</div>}
 
       <div className="flex gap-1 flex-wrap items-center">
-        {(file.sheets || []).map((s: any) => (
+        {sheets.map((s: any) => (
           <button
             key={s.id}
             onClick={() => { setSheetId(s.id); setActivePage(null) }}
@@ -148,10 +186,14 @@ export default function FileDetailPage() {
         <SheetTable
           key={sheet.id}
           sheetId={sheet.id}
-          columns={sheet.columns || []}
+          columns={parseColumns(sheet.columns)}
           conditions={sheet.conditions || []}
           readOnly={false}
         />
+      )}
+
+      {!sheet && file.parseStatus === 'done' && sheets.length === 0 && (
+        <div className="text-sm text-slate-500">该文件没有解析出工作表</div>
       )}
 
       {page && page.sheetId && (
@@ -162,7 +204,7 @@ export default function FileDetailPage() {
             sheetId={page.sheetId}
             pageId={page.id}
             mode="page"
-            columns={(page.columns as any) || defaultPageColumns}
+            columns={parseColumns(page.columns) || defaultPageColumns}
             conditions={page.conditions || []}
             readOnly={false}
           />
