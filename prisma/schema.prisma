@@ -90,6 +90,19 @@ model SheetPage {
   updatedAt DateTime @updatedAt
 }
 
+model OfficeDoc {
+  id        Int      @id @default(autoincrement())
+  ownerId   Int
+  type      String
+  title     String
+  content   Json     @default("{}")
+  sheetId   Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+  @@index([ownerId, type])
+}
+
 model RecordHistory {
   id        Int      @id @default(autoincrement())
   tableName String
