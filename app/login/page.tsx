@@ -33,6 +33,7 @@ export default function LoginPage() {
         setError(data.error || '登录失败')
         return
       }
+      try { sessionStorage.setItem('wb_tab_active', '1') } catch {}
       router.push('/')
       router.refresh()
     } catch {

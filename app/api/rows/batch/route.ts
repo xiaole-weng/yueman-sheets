@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
       return async () => {
         await prisma.excelRow.updateMany({
           where: { id: Number(r.id), sheetId: sheetId! },
-          data: { data: r.data },
+          data: { data: r.data, updatedAt: new Date() },
         })
         savedRows[index] = null
       }

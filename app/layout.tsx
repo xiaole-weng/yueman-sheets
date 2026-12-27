@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { getSession, registrationOpen } from '@/lib/auth'
 import SidebarNav from '@/components/SidebarNav'
 import SidebarProfile from '@/components/SidebarProfile'
+import TabSessionGuard from '@/components/TabSessionGuard'
 import { prisma } from '@/lib/db'
 
 export const metadata = {
@@ -48,6 +49,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="zh-CN">
       <body className="min-h-screen bg-slate-100 text-slate-900">
+        <TabSessionGuard />
         <div className="flex min-h-screen">
           <aside id="app-sidebar" className="sticky top-0 h-screen w-64 shrink-0 bg-white border-r border-slate-200/80 flex flex-col shadow-[4px_0_24px_rgba(15,23,42,0.04)]">
             <div className="relative px-5 py-6 border-b border-slate-100">

@@ -293,6 +293,8 @@ export function SheetTable({
   const lastLocalWriteRef = useRef(0)
   const remoteApplyingRef = useRef(false)
   const editingRef = useRef(false)
+  const savingRef = useRef(0)
+  const scrollRestoredRef = useRef(false)
 
   const boxRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -327,6 +329,7 @@ export function SheetTable({
     setSortCol(f?.sortCol || null)
     setSortDir(f?.sortDir || 'asc')
     setScrollTop(f?.scrollTop || 0)
+    scrollRestoredRef.current = false
     const { undo, redo } = loadUndoRedoFromSession(sheetId)
     undoStackRef.current = undo
     redoStackRef.current = redo
@@ -344,18 +347,23 @@ export function SheetTable({
 
   useEffect(() => {
     if (remoteApplyingRef.current) return
-    saveFilterCache(sheetId, {
-      query, filters, colorBg, colorFont, colorCol, condText, condMode,
-      showYear, sortCol, sortDir, scrollTop,
-    })
+    const timer = setTimeout(() => {
+      saveFilterCache(sheetId, {
+        query, filters, colorBg, colorFont, colorCol, condText, condMode,
+        showYear, sortCol, sortDir, scrollTop,
+      })
+    }, 300)
+    return () => clearTimeout(timer)
   }, [sheetId, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir, scrollTop])
 
   useEffect(() => {
-    if (!boxRef.current) return
+    if (scrollRestoredRef.current) return
+    if (!boxRef.current || !rows.length) return
     const target = loadFilterCacheFromSession(sheetId)?.scrollTop || 0
     restoringScrollRef.current = true
     boxRef.current.scrollTop = target
     requestAnimationFrame(() => { restoringScrollRef.current = false })
+    scrollRestoredRef.current = true
   }, [sheetId, rows.length])
 
   useEffect(() => {
@@ -488,21 +496,41 @@ export function SheetTable({
     editingRef.current = Boolean(editingCell || editingCol)
   }, [editingCell, editingCol])
 
-  // 在线状态 + 实时数据 + 管理员筛选视图同步
+  function applyChangedRows(changed: any[]) {
+    if (!changed.length) return
+    const byId = new Map(rowsRef.current.map(row => [row.id, row]))
+    changed.forEach(item => {
+      const existing = byId.get(item.id)
+      byId.set(item.id, existing
+        ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
+        : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version })
+    })
+    const nextRows = Array.from(byId.values()).sort((a, b) => a.rowIndex - b.rowIndex)
+    remoteApplyingRef.current = true
+    updateRows(nextRows)
+    remoteApplyingRef.current = false
+  }
+
+  // 在线状态 + 实时数据 + 筛选视图双向同步
   useEffect(() => {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let lastVersion = ''
+    let lastSince = ''
     let lastSyncAt = 0
 
     async function ping() {
       try {
-        const res = await fetch(`/api/sheets/${sheetId}/live`, { method: 'POST', cache: 'no-store' })
+        const query = lastSince ? `?since=${encodeURIComponent(lastSince)}` : ''
+        const res = await fetch(`/api/sheets/${sheetId}/live${query}`, { method: 'POST', cache: 'no-store' })
         if (res.ok) {
           const data: any = await res.json().catch(() => ({}))
           if (cancelled) return
-          setViewers(Array.isArray(data?.viewers) ? data.viewers : [])
-          if (data?.me) setMe(data.me)
+          const nextViewers = Array.isArray(data?.viewers) ? data.viewers : []
+          setViewers(prev => JSON.stringify(prev) === JSON.stringify(nextViewers) ? prev : nextViewers)
+          if (data?.me) {
+            setMe(prev => prev && prev.id === data.me.id && prev.role === data.me.role ? prev : data.me)
+          }
 
           const state = data?.viewState
           const updatedAt = Number(state?.updatedAt || 0)
@@ -513,17 +541,23 @@ export function SheetTable({
 
           const versionKey = String(data?.dataVersion || '')
           const now = Date.now()
-          if (
-            lastVersion && versionKey !== lastVersion && !editingRef.current &&
-            now - lastLocalWriteRef.current > 4000 && now - lastSyncAt > 5000
-          ) {
+          const canSync = lastVersion && versionKey !== lastVersion && !editingRef.current &&
+            savingRef.current === 0 && now - lastLocalWriteRef.current > 3000 && now - lastSyncAt > 2000
+          if (canSync) {
             lastSyncAt = now
-            await loadAll(true, true)
+            const changed = Array.isArray(data?.changes) ? data.changes : []
+            const realCount = rowsRef.current.filter(row => !row._blank && row.id > 0).length
+            if (changed.length && Number(data?.rowCount) === realCount) {
+              applyChangedRows(changed)
+            } else {
+              await loadAll(true, true)
+            }
           }
           lastVersion = versionKey
+          lastSince = versionKey.split('|')[0] || ''
         }
       } catch {}
-      if (!cancelled) timer = setTimeout(ping, 4000)
+      if (!cancelled) timer = setTimeout(ping, 3000)
     }
 
     ping()
@@ -534,9 +568,9 @@ export function SheetTable({
     }
   }, [sheetId])
 
-  // 管理员修改筛选后，同步给正在查看同一表格的用户
+  // 任意查看者修改筛选后，同步给正在查看同一表格的其他人
   useEffect(() => {
-    if (!me || (me.role !== 'admin' && me.role !== 'super_admin')) return
+    if (!me) return
     const sig = viewSignature({
       query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir,
     })
@@ -550,7 +584,7 @@ export function SheetTable({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ payload: buildingViewPayload() }),
       }).catch(() => {})
-    }, 500)
+    }, 400)
     return () => clearTimeout(handle)
   }, [sheetId, me?.id, me?.role, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir])
 
@@ -585,12 +619,17 @@ export function SheetTable({
     const payload = snapshot
       .filter(r => !r._blank && r.id > 0)
       .map(r => ({ id: r.id, data: r.data }))
-    for (const batch of chunk(payload, 100)) {
-      await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch, reason: 'undo-redo' }),
-      })
+    savingRef.current += 1
+    try {
+      for (const batch of chunk(payload, 500)) {
+        await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'undo-redo' }),
+        })
+      }
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
   }
 
@@ -677,6 +716,7 @@ export function SheetTable({
 
   const columnValues = useMemo(() => {
     const map: Record<string, string[]> = {}
+    if (!openCol) return map
     cols.forEach(c => {
       const set = new Set<string>()
       rows.forEach(r => {
@@ -686,7 +726,7 @@ export function SheetTable({
       map[c.key] = Array.from(set).sort()
     })
     return map
-  }, [rows, cols])
+  }, [rows, cols, openCol])
 
   const displayed = useMemo(() => {
     let list = rows.filter(r => {
@@ -766,6 +806,7 @@ export function SheetTable({
   const columnColors = useMemo(() => {
     const bgSet = new Set<string>()
     const fontSet = new Set<string>()
+    if (!openCol) return { bg: [] as string[], font: [] as string[] }
     rows.forEach(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return
       const styles = (r.data.__styles || {}) as Record<string, any>
@@ -1015,12 +1056,17 @@ export function SheetTable({
     })
     updateRows(nextRows)
     await logSheetHistory('apply-color', prev, nextRows, targetIds)
-    for (const batch of chunk(updates, 100)) {
-      await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch, reason: 'apply-color' }),
-      })
+    savingRef.current += 1
+    try {
+      for (const batch of chunk(updates, 100)) {
+        await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'apply-color' }),
+        })
+      }
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
   }
 
@@ -1037,22 +1083,24 @@ export function SheetTable({
 
     const prev = rowsRef.current
     pushUndoSnapshot(prev)
-    const nextRows = [...prev]
-    const rowPositions = new Map(prev.map((row, index) => [row.id, index]))
+    const nextRows: Row[] = [...prev]
+    const existingIds = new Set(prev.map(row => row.id))
     let nextRowIndex = prev.reduce((max, row) => Math.max(max, row.rowIndex), 0) + 1
     let tempId = -Date.now()
-    const rowsToMerge = selectedRows.map(selected => {
-      if (!selected._blank && rowPositions.has(selected.id)) return selected
+    const rowsToMerge = selectedRows.map((selected, offset) => {
+      if (!selected._blank && existingIds.has(selected.id)) return selected
       const created: Row = {
         id: tempId--,
         rowIndex: nextRowIndex++,
         data: { ...selected.data },
         version: 0,
       }
-      rowPositions.set(created.id, nextRows.length)
-      nextRows.push(created)
+      // 空白行转真实行时插回原可视位置，保证合并范围与渲染坐标一致
+      const at = Math.min(r1 + offset, nextRows.length)
+      nextRows.splice(at, 0, created)
       return created
     })
+    const rowPositions = new Map(nextRows.map((row, index) => [row.id, index]))
 
     const mergedText: string[] = []
     rowsToMerge.forEach(row => {
@@ -1087,6 +1135,7 @@ export function SheetTable({
       ...(update.row.id < 0 ? { tempId: update.row.id } : {}),
     }))
 
+    savingRef.current += 1
     try {
       for (const batch of chunk(payload, 100)) {
         const res = await fetch('/api/rows/batch', {
@@ -1109,6 +1158,8 @@ export function SheetTable({
     } catch (e: any) {
       updateRows(prev)
       alert(e?.message || '合并保存失败，请重试')
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
   }
 
@@ -1176,18 +1227,23 @@ export function SheetTable({
     void logSheetHistory('unmerge-cells', prev, nextRows, affected)
 
     if (!updates.length) return
-    for (const batch of chunk(updates, 100)) {
-      const res = await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch, reason: 'unmerge-cells' }),
-      })
-      if (!res.ok) {
-        const error: any = await res.json().catch(() => ({}))
-        updateRows(prev)
-        alert(error?.error || '取消合并保存失败，请重试')
-        return
+    savingRef.current += 1
+    try {
+      for (const batch of chunk(updates, 100)) {
+        const res = await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'unmerge-cells' }),
+        })
+        if (!res.ok) {
+          const error: any = await res.json().catch(() => ({}))
+          updateRows(prev)
+          alert(error?.error || '取消合并保存失败，请重试')
+          return
+        }
       }
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
   }
 
@@ -1476,6 +1532,7 @@ export function SheetTable({
       }
     })
 
+    savingRef.current += 1
     void Promise.all(Array.from({ length: 2 }).map(async () => {
       while (queue.length) {
         const job = queue.shift()
@@ -1484,6 +1541,8 @@ export function SheetTable({
     })).catch((e: any) => {
       updateRows(prev)
       alert(e?.message || '粘贴保存失败，请重试')
+    }).finally(() => {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     })
   }
 

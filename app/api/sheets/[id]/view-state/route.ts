@@ -32,9 +32,6 @@ function sanitize(input: any) {
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
-  if (user.role !== 'admin' && user.role !== 'super_admin') {
-    return Response.json({ error: '仅管理员可同步视图' }, { status: 403 })
-  }
   const sheetId = Number(params.id)
   if (!Number.isInteger(sheetId) || sheetId <= 0) return Response.json({ error: '参数错误' }, { status: 400 })
 

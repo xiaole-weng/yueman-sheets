@@ -43,6 +43,21 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     prisma.sheetViewState.findUnique({ where: { sheetId } }),
   ])
 
+  // 增量同步：只返回上次同步后发生变化的行
+  let changes: any[] = []
+  const sinceParam = req.nextUrl.searchParams.get('since')
+  if (sinceParam) {
+    const since = new Date(sinceParam)
+    if (!Number.isNaN(since.getTime())) {
+      changes = await prisma.excelRow.findMany({
+        where: { sheetId, updatedAt: { gt: since } },
+        select: { id: true, rowIndex: true, data: true, version: true },
+        orderBy: { rowIndex: 'asc' },
+        take: 3000,
+      })
+    }
+  }
+
   // 管理员全部离开后释放共享视图，用户恢复自己的筛选
   const hasAdminViewer = viewers.some(v => v.role === 'admin' || v.role === 'super_admin')
   if (!hasAdminViewer && viewState) {
@@ -56,6 +71,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     me: { id: user.id, username: user.username, role: user.role },
     dataVersion,
     rowCount: agg._count._all,
+    changes,
     viewState: viewState && hasAdminViewer
       ? { payload: viewState.payload, updatedBy: viewState.updatedBy, updatedAt: viewState.updatedAt.getTime() }
       : null,
