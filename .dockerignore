@@ -1,0 +1,8 @@
+node_modules
+.next
+.git
+flyctl.exe
+*.log
+.vscode
+.trae
+.tmp-*
