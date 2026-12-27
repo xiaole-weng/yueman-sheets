@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
       changedBy: true,
       changedAt: true,
       reason: true,
+      snapshot: true,
     },
   })
   return Response.json({ list })

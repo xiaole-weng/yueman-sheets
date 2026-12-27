@@ -19,14 +19,13 @@ const COLOR_PALETTE = [
   '#FFFFFF','#C00000','#FF0000','#FFC000','#FFFF00','#92D050',
   '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
 ]
+const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
 
 const rowsCache = new Map<number, Row[]>()
 const filterCache = new Map<number, FilterState>()
 const undoCache = new Map<number, UndoItem[]>()
 const redoCache = new Map<number, UndoItem[]>()
 const colsCache = new Map<number, Col[]>()
-
-const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
 
 function isEditableTarget() {
   const el = document.activeElement as HTMLElement | null
@@ -218,6 +217,7 @@ export function SheetTable({
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [sortCol, setSortCol] = useState<string | null>(null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+
   const boxRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const undoStackRef = useRef<UndoItem[]>(undoCache.get(sheetId) || [])
@@ -360,7 +360,7 @@ export function SheetTable({
     const payload = snapshot
       .filter(r => !r._blank && r.id > 0)
       .map(r => ({ id: r.id, data: r.data }))
-    for (const batch of chunk(payload, 200)) {
+    for (const batch of chunk(payload, 100)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -376,7 +376,7 @@ export function SheetTable({
     pushUndoSnapshot(prevSnapshot)
     const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
     updateRows(nextRows)
-    void logSheetHistory('edit-cell', prevSnapshot, nextRows)
+    await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]))
     if (row._blank) return
     await fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
@@ -446,7 +446,10 @@ export function SheetTable({
       const set = new Set<string>()
       rows.forEach(r => {
         if (r.data.__deleted || r.data.__summary || r.data.__empty) return
-        set.add(String(r.data[c.key] ?? '').trim())
+        const val = String(r.data[c.key] ?? '').trim()
+        set.add(val)
+        const st = rowStatusOf(r)
+        if (st) set.add(st)
       })
       map[c.key] = Array.from(set).sort()
     })
@@ -462,8 +465,9 @@ export function SheetTable({
         const col = cols.find(c => c.key === k)
         const val = String(r.data[k] ?? '').trim()
         const isDate = col && /日期|时间|出生|下款|结束|收款/.test(col.label)
-        if (isDate) { if (!set.has(normDateStr(val))) return false }
-        else {
+        if (isDate) {
+          if (!set.has(normDateStr(val))) return false
+        } else {
           const matched = Array.from(set).some(sv => {
             const target = sv === '(空)' ? '' : sv
             if (target === val) return true
@@ -596,8 +600,8 @@ export function SheetTable({
     pushUndoSnapshot(prev)
     const next = prev.map(r => targetIds.has(r.id) ? { ...r, data: { ...r.data, __deleted: true } } : r)
     updateRows(next)
-    void logSheetHistory('delete-rows', prev, next)
-    for (const batch of chunk(Array.from(targetIds), 200)) {
+    await logSheetHistory('delete-rows', prev, next, targetIds)
+    for (const batch of chunk(Array.from(targetIds), 100)) {
       await fetch('/api/rows/clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -635,8 +639,8 @@ export function SheetTable({
       return { ...r, data }
     })
     updateRows(nextRows)
-    void logSheetHistory('clear-cells', prev, nextRows)
-    for (const batch of chunk(updates, 200)) {
+    await logSheetHistory('clear-cells', prev, nextRows, targetIds)
+    for (const batch of chunk(updates, 100)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -728,7 +732,7 @@ export function SheetTable({
     cols.forEach(c => { empty[c.key] = '' })
     const nextRows = prev.map(r => r.id === row.id ? { ...r, data: empty } : r)
     updateRows(nextRows)
-    void logSheetHistory('clear-row', prev, nextRows)
+    await logSheetHistory('clear-row', prev, nextRows, new Set([row.id]))
     await fetch(`/api/rows/${row.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -769,8 +773,8 @@ export function SheetTable({
       return { ...r, data }
     })
     updateRows(nextRows)
-    void logSheetHistory('apply-color', prev, nextRows)
-    for (const batch of chunk(updates, 200)) {
+    await logSheetHistory('apply-color', prev, nextRows, targetIds)
+    for (const batch of chunk(updates, 100)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -814,9 +818,10 @@ export function SheetTable({
       return u ? { ...r, data: u.nextData } : r
     })
     updateRows(nextRows)
-    void logSheetHistory('merge-cells', prev, nextRows)
+    const affected = new Set(updates.filter(u => !u.row._blank).map(u => u.row.id))
+    await logSheetHistory('merge-cells', prev, nextRows, affected)
     const payload = updates.filter(u => !u.row._blank).map(u => ({ id: u.row.id, data: u.nextData }))
-    for (const batch of chunk(payload, 200)) {
+    for (const batch of chunk(payload, 100)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -851,8 +856,8 @@ export function SheetTable({
       return r
     })
     updateRows(nextRows)
-    void logSheetHistory('unmerge-cells', prev, nextRows)
-    for (const batch of chunk(updates, 200)) {
+    await logSheetHistory('unmerge-cells', prev, nextRows, targetIds)
+    for (const batch of chunk(updates, 100)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -998,7 +1003,6 @@ export function SheetTable({
     setEditingCell(null)
   }
 
-  // 修复：拖选/单格都能复制
   function copySelection() {
     if (rangeSel) {
       const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
@@ -1084,9 +1088,8 @@ export function SheetTable({
     updateRows(existingRows)
     const affected = new Set<number>()
     for (const p of payload) if (p.id) affected.add(p.id)
-    void logSheetHistory('paste', prev, existingRows, affected)
+    await logSheetHistory('paste', prev, existingRows, affected)
 
-    // 每批 100，最多并发 2 个 worker，避免一次性打满连接池
     const batches = chunk(payload, 100)
     const queue: Array<() => Promise<any>> = batches.map(batch => () =>
       fetch('/api/rows/batch', {

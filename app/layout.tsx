@@ -10,6 +10,7 @@ export const metadata = {
 export const dynamic = 'force-dynamic'
 
 const MENU = [
+  { label: '首页', href: '/', newTab: false },
   { label: '文件', href: '/files', newTab: false },
   { label: '个人日志+黑名单', href: '/api/sso/redirect?to=log', newTab: true },
   { label: '费用明细+月满', href: '/api/sso/redirect?to=fee', newTab: true },
@@ -50,10 +51,6 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               </div>
             </div>
 
-            <div className="p-3 border-b border-slate-100">
-              <SidebarCalendar />
-            </div>
-
             <nav className="flex-1 p-3 space-y-1">
               {MENU.map(m => (
                 <a
@@ -82,7 +79,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </div>
           </aside>
 
-          <main id="app-main" className="flex-1 min-w-0 p-4">{children}</main>
+          <main id="app-main" className="flex-1 min-w-0 p-4">
+            <div className="flex justify-end mb-4">
+              <SidebarCalendar />
+            </div>
+            {children}
+          </main>
         </div>
       </body>
     </html>
