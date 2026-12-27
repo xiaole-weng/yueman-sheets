@@ -9,6 +9,7 @@ export default function HomePage() {
   const [dateStr, setDateStr] = useState('')
   const [timeStr, setTimeStr] = useState('')
   const [items, setItems] = useState<any[]>([])
+  const [canManageShare, setCanManageShare] = useState(false)
   const [memos, setMemos] = useState<Memo[]>([])
   const [memoText, setMemoText] = useState('')
 
@@ -28,6 +29,10 @@ export default function HomePage() {
       .then(r => r.ok ? r.json() : { items: [] })
       .then((d: any) => setItems(Array.isArray(d?.items) ? d.items : []))
       .catch(() => {})
+    fetch('/api/auth/me')
+      .then(r => r.ok ? r.json() : {})
+      .then((d: any) => setCanManageShare(d?.user?.role === 'admin' || d?.user?.role === 'super_admin'))
+      .catch(() => {})
     try {
       const raw = localStorage.getItem(MEMO_KEY)
       if (raw) setMemos(JSON.parse(raw))
@@ -44,6 +49,17 @@ export default function HomePage() {
     setMemoText('')
   }
   function delMemo(id: string) { setMemos(memos.filter(m => m.id !== id)) }
+
+  async function deleteShare(item: any) {
+    if (!confirm(`确定删除共享「${item.title}」？`)) return
+    const res = await fetch(`/api/share?id=${item.id}`, { method: 'DELETE' })
+    const data: any = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      alert(data?.error || '删除共享失败')
+      return
+    }
+    setItems(current => current.filter(share => share.id !== item.id))
+  }
 
   return (
     <div className="max-w-6xl mx-auto p-4">
@@ -78,12 +94,17 @@ export default function HomePage() {
                           </div>
                         )}
                       </div>
-                      {it.type === 'link' && it.url && (
-                        <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base shrink-0 pt-0.5">打开</a>
-                      )}
-                      {it.type === 'file' && it.fileId && (
-                        <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base shrink-0 pt-0.5">下载</a>
-                      )}
+                      <div className="flex items-center gap-3 shrink-0 pt-0.5">
+                        {it.type === 'link' && it.url && (
+                          <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base">打开</a>
+                        )}
+                        {it.type === 'file' && it.fileId && (
+                          <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base">下载</a>
+                        )}
+                        {canManageShare && (
+                          <button onClick={() => deleteShare(it)} className="text-red-600 hover:text-red-800 text-base">删除</button>
+                        )}
+                      </div>
                     </li>
                   ))}
                 </ul>

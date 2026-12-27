@@ -36,3 +36,13 @@ export async function POST(req: NextRequest) {
   })
   return Response.json({ item })
 }
+
+export async function DELETE(req: NextRequest) {
+  const user = await requireUser()
+  if (user.role !== 'admin' && user.role !== 'super_admin') return Response.json({ error: '仅管理员可删除共享' }, { status: 403 })
+  const id = Number(req.nextUrl.searchParams.get('id'))
+  if (!Number.isInteger(id) || id <= 0) return Response.json({ error: '共享 ID 无效' }, { status: 400 })
+  const result = await prisma.shareItem.updateMany({ where: { id, visible: true }, data: { visible: false } })
+  if (!result.count) return Response.json({ error: '共享不存在或已删除' }, { status: 404 })
+  return Response.json({ ok: true })
+}

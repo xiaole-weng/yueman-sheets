@@ -12,6 +12,7 @@ export default function FileDetailPage() {
   const [activePage, setActivePage] = useState<number | null>(null)
   const [meName, setMeName] = useState('')
   const [meRole, setMeRole] = useState('')
+  const [meId, setMeId] = useState<number | null>(null)
   const initialized = useRef(false)
 
   async function loadFile() {
@@ -55,6 +56,7 @@ export default function FileDetailPage() {
         const u = d?.user
         if (u?.username) setMeName(u.username)
         if (u?.role) setMeRole(u.role)
+        if (u?.id) setMeId(Number(u.id))
       })
       .catch(() => {})
   }, [])
@@ -116,6 +118,7 @@ export default function FileDetailPage() {
   const sheets = Array.isArray(file.sheets) ? file.sheets : []
   const sheet = sheets.find((s: any) => s.id === sheetId)
   const page = pages.find(p => p.id === activePage)
+  const canEditFile = meRole === 'super_admin' || (meId !== null && file.ownerId === meId)
 
   const parseColumns = (cols: any) => {
     if (Array.isArray(cols)) return cols
@@ -149,6 +152,11 @@ export default function FileDetailPage() {
       {file.parseStatus === 'done' && <div className="text-sm text-green-600">解析完成</div>}
       {file.parseStatus === 'error' && <div className="text-sm text-red-600">解析失败：{file.parseError}</div>}
       {file.parseStatus === 'pending' && <div className="text-sm text-slate-500">等待解析…</div>}
+      {!canEditFile && meId !== null && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          当前为只读模式：管理员可以查看其他用户的数据，但不能修改；自己的文件可正常编辑。
+        </div>
+      )}
 
       <div className="flex gap-1 flex-wrap items-center">
         {sheets.map((s: any) => (
@@ -188,7 +196,7 @@ export default function FileDetailPage() {
           sheetId={sheet.id}
           columns={parseColumns(sheet.columns)}
           conditions={sheet.conditions || []}
-          readOnly={false}
+          readOnly={!canEditFile}
         />
       )}
 
@@ -206,7 +214,7 @@ export default function FileDetailPage() {
             mode="page"
             columns={parseColumns(page.columns) || defaultPageColumns}
             conditions={page.conditions || []}
-            readOnly={false}
+            readOnly={!canEditFile}
           />
         </div>
       )}

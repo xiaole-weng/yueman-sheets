@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireUser } from '@/lib/auth'
+import { requireUser, canEdit } from '@/lib/auth'
 
 export async function POST(req: NextRequest) {
   const user = await requireUser()
@@ -9,6 +9,17 @@ export async function POST(req: NextRequest) {
 
   const hist = await prisma.recordHistory.findUnique({ where: { id: Number(historyId) } })
   if (!hist) return Response.json({ error: '历史不存在' }, { status: 404 })
+
+  if (tableName === 'ExcelSheet') {
+    const sheet = await prisma.excelSheet.findUnique({ where: { id: Number(recordId) }, include: { file: true } })
+    if (sheet && !canEdit(user, sheet.file.ownerId)) return Response.json({ error: '无权修改该用户的数据' }, { status: 403 })
+  } else if (tableName === 'ExcelRow') {
+    const row = await prisma.excelRow.findUnique({ where: { id: Number(recordId) }, include: { sheet: { include: { file: true } } } })
+    if (row && !canEdit(user, row.sheet.file.ownerId)) return Response.json({ error: '无权修改该用户的数据' }, { status: 403 })
+  } else if (tableName === 'ExcelFile') {
+    const file = await prisma.excelFile.findUnique({ where: { id: Number(recordId) } })
+    if (file && !canEdit(user, file.ownerId)) return Response.json({ error: '无权修改该用户的数据' }, { status: 403 })
+  }
 
   const snap: any = hist.snapshot
 
@@ -22,7 +33,8 @@ export async function POST(req: NextRequest) {
         data: r.data ?? {},
       })),
     })
-    return Response.json({ ok: true, restored: snap.clearedRows.length })
+    const rows = await prisma.excelRow.findMany({ where: { sheetId }, orderBy: { rowIndex: 'asc' } })
+    return Response.json({ ok: true, restored: rows.length, rows, replaceAll: true })
   }
 
   if (tableName === 'ExcelSheet' && Array.isArray(snap?.changes)) {
@@ -43,7 +55,10 @@ export async function POST(req: NextRequest) {
         restored++
       } catch { skipped++ }
     }
-    return Response.json({ ok: true, restored, skipped })
+    const rows = updates.length
+      ? await prisma.excelRow.findMany({ where: { id: { in: updates.map(update => update.id) } } })
+      : []
+    return Response.json({ ok: true, restored, skipped, rows })
   }
 
   const modelMap: Record<string, any> = {

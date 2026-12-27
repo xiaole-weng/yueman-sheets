@@ -9,6 +9,12 @@ type FilterState = {
   filters: Record<string, Set<string>>
   colorBg: Set<string>
   colorFont: Set<string>
+  colorCol: string | null
+  condText: string
+  condMode: 'contains' | 'eq' | 'neq' | 'gt' | 'lt'
+  showYear: boolean
+  sortCol: string | null
+  sortDir: 'asc' | 'desc'
   scrollTop: number
 }
 type RangeSel = { rowA: number; rowB: number; colA: number; colB: number }
@@ -123,6 +129,12 @@ function saveFilterCache(sheetId: number, state: FilterState) {
         filters: Object.fromEntries(Object.entries(v.filters).map(([ck, set]) => [ck, Array.from(set)])),
         colorBg: Array.from(v.colorBg),
         colorFont: Array.from(v.colorFont),
+        colorCol: v.colorCol,
+        condText: v.condText,
+        condMode: v.condMode,
+        showYear: v.showYear,
+        sortCol: v.sortCol,
+        sortDir: v.sortDir,
         scrollTop: v.scrollTop,
       }
     })
@@ -147,6 +159,12 @@ function loadFilterCacheFromSession(sheetId: number): FilterState | undefined {
       filters,
       colorBg: new Set(Array.isArray(item.colorBg) ? item.colorBg : []),
       colorFont: new Set(Array.isArray(item.colorFont) ? item.colorFont : []),
+      colorCol: item.colorCol || null,
+      condText: item.condText || '',
+      condMode: item.condMode || 'contains',
+      showYear: Boolean(item.showYear),
+      sortCol: item.sortCol || null,
+      sortDir: item.sortDir === 'desc' ? 'desc' : 'asc',
       scrollTop: Number(item.scrollTop) || 0,
     }
     filterCache.set(sheetId, state)
@@ -193,16 +211,16 @@ export function SheetTable({
   const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState(initialFilter?.query || '')
-  const [showYear, setShowYear] = useState(false)
+  const [showYear, setShowYear] = useState(initialFilter?.showYear || false)
   const [filters, setFilters] = useState<Record<string, Set<string>>>(initialFilter?.filters || {})
   const [colorBg, setColorBg] = useState<Set<string>>(initialFilter?.colorBg || new Set())
   const [colorFont, setColorFont] = useState<Set<string>>(initialFilter?.colorFont || new Set())
   const [openCol, setOpenCol] = useState<string | null>(null)
-  const [colorCol, setColorCol] = useState<string | null>(null)
+  const [colorCol, setColorCol] = useState<string | null>(initialFilter?.colorCol || null)
   const [tab, setTab] = useState<'values' | 'color' | 'cond'>('values')
   const [searchFilter, setSearchFilter] = useState('')
-  const [condText, setCondText] = useState('')
-  const [condMode, setCondMode] = useState<'contains' | 'eq' | 'neq' | 'gt' | 'lt'>('contains')
+  const [condText, setCondText] = useState(initialFilter?.condText || '')
+  const [condMode, setCondMode] = useState<'contains' | 'eq' | 'neq' | 'gt' | 'lt'>(initialFilter?.condMode || 'contains')
   const [scrollTop, setScrollTop] = useState(initialFilter?.scrollTop || 0)
   const [viewH, setViewH] = useState(600)
   const [selectedRow, setSelectedRow] = useState<number | null>(null)
@@ -218,8 +236,8 @@ export function SheetTable({
   const [history, setHistory] = useState<any[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [sortCol, setSortCol] = useState<string | null>(null)
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  const [sortCol, setSortCol] = useState<string | null>(initialFilter?.sortCol || null)
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialFilter?.sortDir || 'asc')
 
   const boxRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -247,6 +265,12 @@ export function SheetTable({
     setFilters(f?.filters || {})
     setColorBg(f?.colorBg || new Set())
     setColorFont(f?.colorFont || new Set())
+    setColorCol(f?.colorCol || null)
+    setCondText(f?.condText || '')
+    setCondMode(f?.condMode || 'contains')
+    setShowYear(f?.showYear || false)
+    setSortCol(f?.sortCol || null)
+    setSortDir(f?.sortDir || 'asc')
     setScrollTop(f?.scrollTop || 0)
     const { undo, redo } = loadUndoRedoFromSession(sheetId)
     undoStackRef.current = undo
@@ -257,9 +281,6 @@ export function SheetTable({
     setRangeSel(null)
     setAllSelected(false)
     setEditingCell(null)
-    setSortCol(null)
-    setSortDir('asc')
-    setColorCol(null)
   }, [sheetId])
 
   useEffect(() => {
@@ -267,8 +288,11 @@ export function SheetTable({
   }, [selectedRow, selectedCol, sheetId])
 
   useEffect(() => {
-    saveFilterCache(sheetId, { query, filters, colorBg, colorFont, scrollTop })
-  }, [sheetId, query, filters, colorBg, colorFont, scrollTop])
+    saveFilterCache(sheetId, {
+      query, filters, colorBg, colorFont, colorCol, condText, condMode,
+      showYear, sortCol, sortDir, scrollTop,
+    })
+  }, [sheetId, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir, scrollTop])
 
   useEffect(() => {
     if (!boxRef.current) return
@@ -902,7 +926,10 @@ export function SheetTable({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sheetId, rows: batch, reason: 'merge-cells' }),
         })
-        if (!res.ok) throw new Error('合并保存失败')
+        if (!res.ok) {
+          const error: any = await res.json().catch(() => ({}))
+          throw new Error(error?.error || `合并保存失败（${res.status}）`)
+        }
         const result: any = await res.json().catch(() => ({}))
         const savedRows: Row[] = Array.isArray(result.rows) ? result.rows : []
         const replacements = new Map<number, Row>()
@@ -911,10 +938,9 @@ export function SheetTable({
         })
         if (replacements.size) updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
       }
-    } catch {
-      rowsCache.delete(sheetId)
-      await loadAll(true)
-      alert('合并保存失败，请重试')
+    } catch (e: any) {
+      updateRows(prev)
+      alert(e?.message || '合并保存失败，请重试')
     }
   }
 
@@ -966,19 +992,27 @@ export function SheetTable({
   }
 
   async function restoreHistory(rowId: number, historyId: number, tableName = 'ExcelSheet') {
-    if (!confirm('确定恢复到这条历史？')) return
+    if (readOnly || !confirm('确定恢复到这条历史？')) return
     const res = await fetch('/api/history/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tableName, recordId: rowId, historyId }),
     })
+    const result: any = await res.json().catch(() => ({}))
     if (!res.ok) {
-      alert('恢复失败：' + (await res.text()))
+      alert('恢复失败：' + (result?.error || `请求失败（${res.status}）`))
       return
     }
+    if (result.replaceAll && Array.isArray(result.rows)) {
+      updateRows(result.rows)
+    } else if (Array.isArray(result.rows)) {
+      const restored = new Map<number, Row>()
+      result.rows.forEach((row: Row) => restored.set(row.id, row))
+      updateRows(rowsRef.current.map(row => restored.get(row.id) || row))
+    } else if (result.row) {
+      updateRows(rowsRef.current.map(row => row.id === result.row.id ? result.row : row))
+    }
     setHistoryOpen(false)
-    rowsCache.delete(sheetId)
-    await loadAll(true)
   }
 
   function startResize(key: string, e: React.MouseEvent) {
@@ -1216,7 +1250,10 @@ export function SheetTable({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sheetId, rows: batch, reason: 'paste' }),
       })
-      if (!res.ok) throw new Error('粘贴保存失败')
+      if (!res.ok) {
+        const error: any = await res.json().catch(() => ({}))
+        throw new Error(error?.error || `粘贴保存失败（${res.status}）`)
+      }
       const result: any = await res.json().catch(() => ({}))
       const savedRows: Row[] = Array.isArray(result.rows) ? result.rows : []
       const replacements = new Map<number, Row>()
@@ -1233,10 +1270,9 @@ export function SheetTable({
         const job = queue.shift()
         if (job) await job()
       }
-    })).catch(() => {
-      rowsCache.delete(sheetId)
-      void loadAll(true)
-      alert('粘贴保存失败，请重试')
+    })).catch((e: any) => {
+      updateRows(prev)
+      alert(e?.message || '粘贴保存失败，请重试')
     })
   }
 
@@ -1282,10 +1318,11 @@ export function SheetTable({
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { copySelection(); e.preventDefault(); return }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { pasteAtSelection(); e.preventDefault(); return }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); return }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); if (!readOnly) redo(); return }
 
     if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput) {
+      if (readOnly) return
       e.preventDefault()
       if (rangeSel) { void clearSelectionCells(); return }
       if (selectedRow != null) {
@@ -1327,8 +1364,7 @@ export function SheetTable({
     <div ref={rootRef} className="space-y-2 outline-none" onKeyDown={handleKeyDown} tabIndex={-1}>
       <div className="flex items-start gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm">
         <div className="w-36 shrink-0 pt-2">
-          <div className="text-xs font-semibold text-slate-600 truncate">{formulaCol?.label || '单元格内容'}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Enter 保存，Shift+Enter 换行</div>
+          <div className="text-base font-bold text-black truncate">{formulaCol?.label || '单元格内容'}</div>
         </div>
         <textarea
           rows={2}
@@ -1347,7 +1383,7 @@ export function SheetTable({
             }
           }}
           placeholder="选择单元格后，可在这里查看完整内容并直接修改"
-          className="flex-1 min-w-0 resize-y rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm leading-6 text-slate-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100 read-only:bg-slate-50"
+          className="flex-1 min-w-0 resize-y rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-base leading-6 font-medium text-black outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100 read-only:bg-slate-50"
           spellCheck={false}
         />
       </div>
@@ -1361,16 +1397,25 @@ export function SheetTable({
         {!readOnly && <button onClick={addRow} className="border border-black rounded px-2 py-1">+ 新增行</button>}
         {!readOnly && <button onClick={addColumn} className="border border-black rounded px-2 py-1">+ 插入列</button>}
         {!readOnly && selectedCol && <button onClick={deleteColumn} className="border border-black rounded px-2 py-1">删除选中列</button>}
-        <button onClick={mergeCells} className="border border-black rounded px-2 py-1">合并单元格</button>
-        <button onClick={unmergeCells} className="border border-black rounded px-2 py-1">取消合并</button>
-        <button disabled={selectedRow == null && selectedRows.size === 0} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
-        <button disabled={selectedRow == null && selectedRows.size === 0 && !rangeSel} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
+        {!readOnly && (
+          <>
+            <button onClick={mergeCells} className="border border-black rounded px-2 py-1">合并单元格</button>
+            <button onClick={unmergeCells} className="border border-black rounded px-2 py-1">取消合并</button>
+            <button disabled={selectedRow == null && selectedRows.size === 0} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
+            <button disabled={selectedRow == null && selectedRows.size === 0 && !rangeSel} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
+          </>
+        )}
         <button data-history-btn onClick={openHistory} className="border border-black rounded px-2 py-1">历史</button>
-        <button onClick={undo} className="border border-black rounded px-2 py-1" title="撤销">⟲</button>
-        <button onClick={redo} className="border border-black rounded px-2 py-1" title="恢复">⟳</button>
-        <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
-        <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
-        {allSelected && <button onClick={clearAllRows} className="border border-black rounded px-2 py-1">清除全表内容</button>}
+        {!readOnly && (
+          <>
+            <button onClick={undo} className="border border-black rounded px-2 py-1" title="撤销">⟲</button>
+            <button onClick={redo} className="border border-black rounded px-2 py-1" title="恢复">⟳</button>
+            <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
+            <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
+            {allSelected && <button onClick={clearAllRows} className="border border-black rounded px-2 py-1">清除全表内容</button>}
+          </>
+        )}
+        {readOnly && <span className="rounded bg-amber-50 px-2 py-1 text-amber-700">只读</span>}
         <span className="text-gray-500">共 {displayed.length} 行</span>
         {loading && <span className="text-blue-600">加载中…</span>}
       </div>
@@ -1407,7 +1452,7 @@ export function SheetTable({
                       </span>
                     ))}
                   </span>
-                  <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="text-blue-600 shrink-0">恢复</button>
+                  {!readOnly && <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="text-blue-600 shrink-0">恢复</button>}
                 </li>
               )
             })}

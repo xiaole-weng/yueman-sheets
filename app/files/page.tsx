@@ -10,6 +10,7 @@ type FileItem = {
   createdAt?: string
   parseStatus?: string
   parsed?: boolean
+  canDelete?: boolean
 }
 
 export default function FilesPage() {
@@ -145,9 +146,11 @@ export default function FilesPage() {
                 <button onClick={() => onExport(f.id, f.fileName)} className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700">
                   下载
                 </button>
-                <button onClick={() => onDelete(f.id, f.fileName)} className="flex-1 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-medium text-red-600">
-                  删除
-                </button>
+                {f.canDelete && (
+                  <button onClick={() => onDelete(f.id, f.fileName)} className="flex-1 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-medium text-red-600">
+                    删除
+                  </button>
+                )}
               </div>
             </div>
           ))}

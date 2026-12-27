@@ -27,6 +27,7 @@ export async function GET() {
     files: files.map(file => ({
       ...file,
       ownerName: isAdmin ? ownerNames.get(file.ownerId) || `用户 ${file.ownerId}` : user.username,
+      canDelete: user.role === 'super_admin' || file.ownerId === user.id,
     })),
     canViewAll: isAdmin,
   })

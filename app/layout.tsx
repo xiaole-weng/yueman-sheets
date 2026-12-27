@@ -2,6 +2,8 @@ import './globals.css'
 import Link from 'next/link'
 import { getSession } from '@/lib/auth'
 import SidebarNav from '@/components/SidebarNav'
+import SidebarProfile from '@/components/SidebarProfile'
+import { prisma } from '@/lib/db'
 
 export const metadata = {
   title: '云端表格',
@@ -19,6 +21,9 @@ const MENU = [
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const user = await getSession()
+  const avatarData = user
+    ? (await prisma.user.findUnique({ where: { id: user.id }, select: { avatarData: true } }))?.avatarData || null
+    : null
 
   if (!user) {
     return (
@@ -43,17 +48,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <aside id="app-sidebar" className="sticky top-0 h-screen w-64 shrink-0 bg-white border-r border-slate-200/80 flex flex-col shadow-[4px_0_24px_rgba(15,23,42,0.04)]">
             <div className="relative px-5 py-6 border-b border-slate-100">
               <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-blue-600 via-indigo-500 to-cyan-400" />
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shadow-sm">
-                  <img src="/icon.ico" alt="系统图标" className="w-9 h-9 object-contain" />
-                </div>
-                <div className="min-w-0">
-                  <div className="truncate text-[15px] font-semibold text-slate-800">{user.username}</div>
-                  <div className="inline-flex mt-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-medium">
-                    {user.role === 'super_admin' ? '超级管理员' : user.role === 'admin' ? '管理员' : '普通用户'}
-                  </div>
-                </div>
-              </div>
+              <SidebarProfile username={user.username} role={user.role} initialAvatar={avatarData} />
             </div>
 
             <SidebarNav items={MENU} showAdmin={user.role === 'super_admin'} />
