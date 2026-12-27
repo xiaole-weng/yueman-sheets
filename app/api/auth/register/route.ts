@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@/lib/db'
-import { registrationOpen, createSession } from '@/lib/auth'
+import { registrationOpen } from '@/lib/auth'
 
 const TEXT_ONLY = /^[\u4e00-\u9fa5A-Za-z]+$/
 
@@ -12,6 +12,6 @@ export async function POST(req: NextRequest) {
   if (!password) return Response.json({ error: '密码不能为空' }, { status: 400 })
   if (await prisma.user.findUnique({ where: { username } })) return Response.json({ error: '账号已存在' }, { status: 409 })
   const user = await prisma.user.create({ data: { username, passwordHash: await bcrypt.hash(String(password), 10), role: 'user' } })
-  await createSession({ id: user.id, username: user.username, role: user.role })
-  return Response.json({ ok: true })
+  // 注册后不自动登录，由用户回到登录页手动登录
+  return Response.json({ ok: true, user: { id: user.id, username: user.username } })
 }

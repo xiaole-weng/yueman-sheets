@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 
 export default function LoginPage() {
@@ -8,6 +8,15 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    try {
+      if (new URLSearchParams(window.location.search).get('registered') === '1') {
+        setNotice('注册成功，请使用新账号登录')
+      }
+    } catch {}
+  }, [])
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -41,6 +50,7 @@ export default function LoginPage() {
           <div className="text-2xl font-bold">云端</div>
           <div className="text-sm text-slate-500">登录后管理客户表格</div>
         </div>
+        {notice && <div className="text-sm text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2">{notice}</div>}
         {error && <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</div>}
         <div className="space-y-1">
           <label className="text-sm text-slate-700">用户名</label>

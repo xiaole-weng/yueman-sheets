@@ -28,6 +28,7 @@ const COLOR_PALETTE = [
 const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
 
 const rowsCache = new Map<number, Row[]>()
+const revalidatedSheets = new Set<number>()
 const filterCache = new Map<number, FilterState>()
 const undoCache = new Map<number, UndoItem[]>()
 const redoCache = new Map<number, UndoItem[]>()
@@ -195,6 +196,51 @@ function loadUndoRedoFromSession(sheetId: number): { undo: UndoItem[]; redo: Und
   } catch { return { undo: [], redo: [] } }
 }
 
+function viewSignature(v: {
+  query: string
+  filters: Record<string, Set<string>>
+  colorBg: Set<string>
+  colorFont: Set<string>
+  colorCol: string | null
+  condText: string
+  condMode: string
+  showYear: boolean
+  sortCol: string | null
+  sortDir: string
+}) {
+  return JSON.stringify({
+    q: v.query,
+    f: Object.keys(v.filters).sort().map(k => [k, Array.from(v.filters[k] || []).sort()]),
+    bg: Array.from(v.colorBg).sort(),
+    ft: Array.from(v.colorFont).sort(),
+    cc: v.colorCol,
+    ct: v.condText,
+    cm: v.condMode,
+    sy: v.showYear,
+    sc: v.sortCol,
+    sd: v.sortDir,
+  })
+}
+
+function payloadSignature(p: any) {
+  const filters: Record<string, Set<string>> = {}
+  Object.entries(p?.filters || {}).forEach(([k, arr]: any) => {
+    filters[k] = new Set((Array.isArray(arr) ? arr : []).map((x: any) => String(x)))
+  })
+  return viewSignature({
+    query: String(p?.query || ''),
+    filters,
+    colorBg: new Set(Array.isArray(p?.colorBg) ? p.colorBg : []),
+    colorFont: new Set(Array.isArray(p?.colorFont) ? p.colorFont : []),
+    colorCol: p?.colorCol || null,
+    condText: String(p?.condText || ''),
+    condMode: p?.condMode || 'contains',
+    showYear: Boolean(p?.showYear),
+    sortCol: p?.sortCol || null,
+    sortDir: p?.sortDir === 'desc' ? 'desc' : 'asc',
+  })
+}
+
 export function SheetTable({
   sheetId, columns, conditions, readOnly, mode = 'sheet', pageId,
 }: {
@@ -238,6 +284,15 @@ export function SheetTable({
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [sortCol, setSortCol] = useState<string | null>(initialFilter?.sortCol || null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialFilter?.sortDir || 'asc')
+  const [viewers, setViewers] = useState<Array<{ userId: number; username: string; role: string }>>([])
+  const [me, setMe] = useState<{ id: number; username: string; role: string } | null>(null)
+
+  const appliedViewRef = useRef(0)
+  const skipSigRef = useRef('')
+  const lastBroadcastSigRef = useRef('')
+  const lastLocalWriteRef = useRef(0)
+  const remoteApplyingRef = useRef(false)
+  const editingRef = useRef(false)
 
   const boxRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -288,6 +343,7 @@ export function SheetTable({
   }, [selectedRow, selectedCol, sheetId])
 
   useEffect(() => {
+    if (remoteApplyingRef.current) return
     saveFilterCache(sheetId, {
       query, filters, colorBg, colorFont, colorCol, condText, condMode,
       showYear, sortCol, sortDir, scrollTop,
@@ -320,7 +376,7 @@ export function SheetTable({
     return () => document.removeEventListener('mousedown', onDocMouseDown)
   }, [])
 
-  async function loadAll(force = false) {
+  async function loadAll(force = false, silent = false) {
     if (!force) {
       const cached = rowsCache.get(sheetId)
       if (cached) {
@@ -330,44 +386,50 @@ export function SheetTable({
         return
       }
     }
-    setLoading(true)
+    if (!silent) setLoading(true)
     try {
-      const first = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=500`).then(r => r.json()).catch(() => ({}))
-      const firstList: Row[] = first.rows || []
+      const first = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=800`, { cache: 'no-store' })
+        .then(r => r.json())
+        .catch(() => ({}))
+      const firstList: Row[] = Array.isArray(first?.rows) ? first.rows : []
+      const total = Number(first?.total ?? firstList.length)
+      let all = firstList
       if (firstList.length) {
         setRows(firstList)
         rowsCache.set(sheetId, firstList)
         rowsRef.current = firstList
         setLoading(false)
       }
-      const pageSize = 2000
-      let offset = firstList.length
-      let all = firstList
-      while (all.length < (first.total ?? all.length)) {
-        const res = await fetch(`/api/rows?sheetId=${sheetId}&offset=${offset}&limit=${pageSize}`)
-        if (!res.ok) break
-        const data = await res.json()
-        const list: Row[] = data.rows || []
-        if (!list.length) break
-        all = all.concat(list)
-        offset += list.length
+      if (total > all.length) {
+        const pageSize = 5000
+        const offsets: number[] = []
+        for (let offset = all.length; offset < total && offset < 200000; offset += pageSize) offsets.push(offset)
+        const pages = await Promise.all(offsets.map(offset =>
+          fetch(`/api/rows?sheetId=${sheetId}&offset=${offset}&limit=${pageSize}`, { cache: 'no-store' })
+            .then(r => r.ok ? r.json() : { rows: [] })
+            .catch(() => ({ rows: [] })),
+        ))
+        for (const page of pages) all = all.concat(Array.isArray(page?.rows) ? page.rows : [])
         setRows(all)
         rowsCache.set(sheetId, all)
         rowsRef.current = all
-        if (list.length < pageSize) break
-        if (offset > 200000) break
       }
-      setRows(all)
-      rowsCache.set(sheetId, all)
-      rowsRef.current = all
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   useEffect(() => {
     const cached = rowsCache.get(sheetId)
-    if (cached) setRows(cached)
+    if (cached) {
+      setRows(cached)
+      // 先用缓存秒开，再在后台静默刷新一次，保证看到的是最新数据
+      if (!revalidatedSheets.has(sheetId)) {
+        revalidatedSheets.add(sheetId)
+        loadAll(true, true)
+      }
+      return
+    }
     loadAll(false)
   }, [sheetId])
 
@@ -381,10 +443,116 @@ export function SheetTable({
   }, [])
 
   function updateRows(next: Row[]) {
+    if (!remoteApplyingRef.current) lastLocalWriteRef.current = Date.now()
     setRows(next)
     rowsCache.set(sheetId, next)
     rowsRef.current = next
   }
+
+  function buildingViewPayload() {
+    return {
+      query,
+      filters: Object.fromEntries(Object.entries(filters).map(([key, set]) => [key, Array.from(set)])),
+      colorBg: Array.from(colorBg),
+      colorFont: Array.from(colorFont),
+      colorCol,
+      condText,
+      condMode,
+      showYear,
+      sortCol,
+      sortDir,
+    }
+  }
+
+  function applyRemoteView(p: any) {
+    const nextFilters: Record<string, Set<string>> = {}
+    Object.entries(p?.filters || {}).forEach(([key, value]: any) => {
+      nextFilters[key] = new Set((Array.isArray(value) ? value : []).map((item: any) => String(item)))
+    })
+    skipSigRef.current = payloadSignature(p)
+    remoteApplyingRef.current = true
+    setQuery(String(p?.query || ''))
+    setFilters(nextFilters)
+    setColorBg(new Set(Array.isArray(p?.colorBg) ? p.colorBg : []))
+    setColorFont(new Set(Array.isArray(p?.colorFont) ? p.colorFont : []))
+    setColorCol(p?.colorCol || null)
+    setCondText(String(p?.condText || ''))
+    setCondMode(p?.condMode || 'contains')
+    setShowYear(Boolean(p?.showYear))
+    setSortCol(p?.sortCol || null)
+    setSortDir(p?.sortDir === 'desc' ? 'desc' : 'asc')
+    setTimeout(() => { remoteApplyingRef.current = false }, 0)
+  }
+
+  useEffect(() => {
+    editingRef.current = Boolean(editingCell || editingCol)
+  }, [editingCell, editingCol])
+
+  // 在线状态 + 实时数据 + 管理员筛选视图同步
+  useEffect(() => {
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let lastVersion = ''
+    let lastSyncAt = 0
+
+    async function ping() {
+      try {
+        const res = await fetch(`/api/sheets/${sheetId}/live`, { method: 'POST', cache: 'no-store' })
+        if (res.ok) {
+          const data: any = await res.json().catch(() => ({}))
+          if (cancelled) return
+          setViewers(Array.isArray(data?.viewers) ? data.viewers : [])
+          if (data?.me) setMe(data.me)
+
+          const state = data?.viewState
+          const updatedAt = Number(state?.updatedAt || 0)
+          if (state?.payload && state.updatedBy !== data?.me?.id && updatedAt > appliedViewRef.current) {
+            appliedViewRef.current = updatedAt
+            applyRemoteView(state.payload)
+          }
+
+          const versionKey = String(data?.dataVersion || '')
+          const now = Date.now()
+          if (
+            lastVersion && versionKey !== lastVersion && !editingRef.current &&
+            now - lastLocalWriteRef.current > 4000 && now - lastSyncAt > 5000
+          ) {
+            lastSyncAt = now
+            await loadAll(true, true)
+          }
+          lastVersion = versionKey
+        }
+      } catch {}
+      if (!cancelled) timer = setTimeout(ping, 4000)
+    }
+
+    ping()
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+      fetch(`/api/sheets/${sheetId}/live`, { method: 'DELETE' }).catch(() => {})
+    }
+  }, [sheetId])
+
+  // 管理员修改筛选后，同步给正在查看同一表格的用户
+  useEffect(() => {
+    if (!me || (me.role !== 'admin' && me.role !== 'super_admin')) return
+    const sig = viewSignature({
+      query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir,
+    })
+    if (sig === skipSigRef.current) return
+    if (!lastBroadcastSigRef.current) { lastBroadcastSigRef.current = sig; return }
+    if (sig === lastBroadcastSigRef.current) return
+    const handle = setTimeout(() => {
+      lastBroadcastSigRef.current = sig
+      fetch(`/api/sheets/${sheetId}/view-state`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payload: buildingViewPayload() }),
+      }).catch(() => {})
+    }, 500)
+    return () => clearTimeout(handle)
+  }, [sheetId, me?.id, me?.role, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir])
 
   function pushUndoSnapshot(snapshot: Row[]) {
     undoStackRef.current.push({ rows: snapshot })
@@ -945,38 +1113,81 @@ export function SheetTable({
   }
 
   async function unmergeCells() {
-    if (!rangeSel || readOnly) return
-    const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
-    const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
-    const c1 = Math.min(rangeSel.colA, rangeSel.colB)
-    const c2 = Math.max(rangeSel.colA, rangeSel.colB)
+    if (readOnly) return
+    let r1: number
+    let r2: number
+    let c1: number
+    let c2: number
+    if (rangeSel) {
+      r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
+      r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
+      c1 = Math.min(rangeSel.colA, rangeSel.colB)
+      c2 = Math.max(rangeSel.colA, rangeSel.colB)
+    } else if (selectedRow != null) {
+      const index = allRows.findIndex(row => row.id === selectedRow)
+      if (index < 0) return alert('请先选中合并单元格')
+      r1 = index
+      r2 = index
+      if (selectedCol) {
+        c1 = cols.findIndex(col => col.key === selectedCol)
+        c2 = c1
+      } else {
+        c1 = 0
+        c2 = cols.length - 1
+      }
+    } else {
+      return alert('请先选中合并单元格')
+    }
+
+    // 合并信息记录在合并区域内每一行上，取与选区相交的全部合并块
+    const removeKeys = new Set<string>()
+    const collect = (merge: any) => {
+      if (!merge || typeof merge !== 'object' || merge.r1 == null) return
+      const mr1 = Number(merge.r1)
+      const mc1 = Number(merge.c1)
+      const mr2 = Number(merge.r2)
+      const mc2 = Number(merge.c2)
+      if ([mr1, mc1, mr2, mc2].some(n => !Number.isFinite(n))) return
+      const intersects = !(mr2 < r1 || mr1 > r2 || mc2 < c1 || mc1 > c2)
+      if (intersects) removeKeys.add(`${mr1}:${mc1}:${mr2}:${mc2}`)
+    }
+    for (let ri = r1; ri <= r2; ri++) {
+      const row = allRows[ri]
+      if (row) collect(row.data?.__merge)
+    }
+    if (!removeKeys.size) return alert('当前选区没有可取消的合并')
+
     const prev = rowsRef.current
     pushUndoSnapshot(prev)
-    const targetIds = new Set<number>()
-    for (let ri = r1; ri <= r2; ri++) {
-      const r = allRows[ri]
-      if (r && !r._blank) targetIds.add(r.id)
-    }
     const updates: Array<{ id: number; data: Record<string, any> }> = []
-    const nextRows = prev.map(r => {
-      if (!targetIds.has(r.id)) return r
-      const m = r.data.__merge
-      if (m && m.r1 === r1 && m.c1 === c1 && m.r2 === r2 && m.c2 === c2) {
-        const nextData = { ...r.data }
-        delete nextData.__merge
-        if (!r._blank) updates.push({ id: r.id, data: nextData })
-        return { ...r, data: nextData }
-      }
-      return r
+    const nextRows = prev.map(row => {
+      const merge: any = row.data?.__merge
+      if (!merge || typeof merge !== 'object') return row
+      const key = `${Number(merge.r1)}:${Number(merge.c1)}:${Number(merge.r2)}:${Number(merge.c2)}`
+      if (!removeKeys.has(key)) return row
+      const nextData = { ...row.data }
+      delete nextData.__merge
+      if (!row._blank && row.id > 0) updates.push({ id: row.id, data: nextData })
+      return { ...row, data: nextData }
     })
+
     updateRows(nextRows)
-    await logSheetHistory('unmerge-cells', prev, nextRows, targetIds)
+    const affected = new Set(updates.map(update => update.id))
+    void logSheetHistory('unmerge-cells', prev, nextRows, affected)
+
+    if (!updates.length) return
     for (const batch of chunk(updates, 100)) {
-      await fetch('/api/rows/batch', {
+      const res = await fetch('/api/rows/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sheetId, rows: batch, reason: 'unmerge-cells' }),
       })
+      if (!res.ok) {
+        const error: any = await res.json().catch(() => ({}))
+        updateRows(prev)
+        alert(error?.error || '取消合并保存失败，请重试')
+        return
+      }
     }
   }
 
@@ -1362,6 +1573,24 @@ export function SheetTable({
 
   return (
     <div ref={rootRef} className="space-y-2 outline-none" onKeyDown={handleKeyDown} tabIndex={-1}>
+      {viewers.length > 0 && (
+        <div className="flex items-center gap-2 flex-wrap rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-1.5 text-sm text-slate-700">
+          <span className="font-semibold text-slate-600">正在查看：</span>
+          {viewers.map(viewer => (
+            <span key={viewer.userId} className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5">
+              <span className={`w-1.5 h-1.5 rounded-full ${viewer.role === 'user' ? 'bg-green-500' : 'bg-blue-500'}`} />
+              <span className="font-medium">{viewer.username}</span>
+              {viewer.role !== 'user' && (
+                <span className="text-[11px] text-blue-600">（{viewer.role === 'super_admin' ? '超级管理员' : '管理员'}）</span>
+              )}
+              {me?.id === viewer.userId && <span className="text-[11px] text-slate-400">我</span>}
+            </span>
+          ))}
+          {viewers.some(viewer => viewer.role !== 'user' && me?.role === 'user') && (
+            <span className="text-xs text-blue-600">管理员正在查看，筛选条件会自动同步</span>
+          )}
+        </div>
+      )}
       <div className="flex items-start gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm">
         <div className="w-36 shrink-0 pt-2">
           <div className="text-base font-bold text-black truncate">{formulaCol?.label || '单元格内容'}</div>

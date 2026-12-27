@@ -1,6 +1,37 @@
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireUser } from '@/lib/auth'
+import { requireUser, canEdit } from '@/lib/auth'
+
+export async function POST(req: NextRequest) {
+  const user = await requireUser()
+  const body = await req.json().catch(() => ({}))
+  const sheetId = Number(body?.sheetId)
+  if (!Number.isFinite(sheetId) || sheetId <= 0) {
+    return Response.json({ error: '参数错误' }, { status: 400 })
+  }
+
+  const sheet = await prisma.excelSheet.findUnique({
+    where: { id: sheetId },
+    include: { file: true },
+  })
+  if (!sheet) return Response.json({ error: '工作表不存在' }, { status: 404 })
+  if (!canEdit(user, sheet.file?.ownerId)) {
+    return Response.json({ error: '无权限' }, { status: 403 })
+  }
+
+  const max = await prisma.excelRow.aggregate({
+    where: { sheetId },
+    _max: { rowIndex: true },
+  })
+  const row = await prisma.excelRow.create({
+    data: {
+      sheetId,
+      data: body?.data && typeof body.data === 'object' ? body.data : {},
+      rowIndex: (max._max.rowIndex ?? 0) + 1,
+    },
+  })
+  return Response.json({ row })
+}
 
 export async function GET(req: NextRequest) {
   await requireUser()

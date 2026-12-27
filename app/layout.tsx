@@ -1,6 +1,6 @@
 import './globals.css'
 import Link from 'next/link'
-import { getSession } from '@/lib/auth'
+import { getSession, registrationOpen } from '@/lib/auth'
 import SidebarNav from '@/components/SidebarNav'
 import SidebarProfile from '@/components/SidebarProfile'
 import { prisma } from '@/lib/db'
@@ -21,9 +21,11 @@ const MENU = [
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const user = await getSession()
-  const avatarData = user
-    ? (await prisma.user.findUnique({ where: { id: user.id }, select: { avatarData: true } }))?.avatarData || null
-    : null
+  const [avatarRow, canRegister] = await Promise.all([
+    user ? prisma.user.findUnique({ where: { id: user.id }, select: { avatarData: true } }) : Promise.resolve(null),
+    registrationOpen(),
+  ])
+  const avatarData = avatarRow?.avatarData || null
 
   if (!user) {
     return (
@@ -31,7 +33,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <body className="min-h-screen bg-slate-50 text-slate-900">
           <header className="sticky top-0 z-50 bg-gradient-to-r from-blue-900 to-blue-700 text-white shadow-md">
             <div className="w-full px-4 h-16 flex items-center justify-end gap-3">
-              <Link href="/register" className="px-3 py-2 rounded-lg hover:bg-white/10 text-sm font-medium">注册</Link>
+              {canRegister && (
+                <Link href="/register" className="px-3 py-2 rounded-lg hover:bg-white/10 text-sm font-medium">注册</Link>
+              )}
               <Link href="/login" className="px-4 py-1.5 rounded-lg bg-white text-blue-800 hover:bg-blue-50 text-sm font-semibold">登录</Link>
             </div>
           </header>

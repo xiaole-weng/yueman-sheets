@@ -35,11 +35,11 @@ export default function SidebarProfile({
   }
 
   return (
-    <div className="w-full flex flex-col items-center gap-2 text-center">
+    <div className="w-full flex flex-col items-center gap-2.5 text-center">
       <img
         src={avatar}
         alt={`${username}的头像`}
-        className="w-20 h-20 rounded-2xl object-cover border-2 border-green-100 bg-slate-100 shadow-md"
+        className="w-28 h-28 rounded-3xl object-cover border-4 border-green-100 bg-slate-100 shadow-lg"
       />
       <input
         ref={inputRef}
@@ -52,12 +52,12 @@ export default function SidebarProfile({
         type="button"
         disabled={uploading}
         onClick={() => inputRef.current?.click()}
-        className="text-xs font-semibold text-green-700 hover:text-green-900 disabled:opacity-50"
+        className="text-sm font-semibold text-green-700 hover:text-green-900 disabled:opacity-50"
       >
         {uploading ? '上传中…' : '更换头像'}
       </button>
-      <div className="text-lg leading-7 font-bold text-black break-all">{username}</div>
-      <div className="inline-flex px-2.5 py-0.5 rounded-full bg-green-50 text-green-700 text-xs font-semibold">
+      <div className="text-2xl leading-8 font-bold text-black break-all">{username}</div>
+      <div className="inline-flex px-3 py-1 rounded-full bg-green-50 text-green-700 text-sm font-semibold">
         {roleLabel}
       </div>
     </div>

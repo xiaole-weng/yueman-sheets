@@ -104,6 +104,24 @@ model OfficeDoc {
   @@index([ownerId, type])
 }
 
+model SheetPresence {
+  id       Int      @id @default(autoincrement())
+  sheetId  Int
+  userId   Int
+  username String
+  role     String
+  lastSeen DateTime @default(now())
+  @@unique([sheetId, userId])
+  @@index([sheetId, lastSeen])
+}
+
+model SheetViewState {
+  sheetId   Int      @id
+  payload   Json
+  updatedBy Int
+  updatedAt DateTime @updatedAt
+}
+
 model RecordHistory {
   id        Int      @id @default(autoincrement())
   tableName String
