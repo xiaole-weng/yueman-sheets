@@ -28,16 +28,18 @@ export async function POST(req: NextRequest) {
   if (tableName === 'ExcelSheet' && Array.isArray(snap?.changes)) {
     let restored = 0
     let skipped = 0
+    const ids = snap.changes.map((c: any) => Number(c?.id)).filter((n: number) => Number.isFinite(n))
+    const existing = await prisma.excelRow.findMany({ where: { id: { in: ids } }, select: { id: true } })
+    const existSet = new Set(existing.map(r => r.id))
+    const updates: Array<{ id: number; data: any }> = []
     for (const c of snap.changes) {
-      if (!c?.id) { skipped++; continue }
-      const id = Number(c.id)
+      const id = Number(c?.id)
+      if (!Number.isFinite(id) || !existSet.has(id)) { skipped++; continue }
+      updates.push({ id, data: c.prevData ?? c.nextData ?? {} })
+    }
+    for (const u of updates) {
       try {
-        const cur = await prisma.excelRow.findUnique({ where: { id } })
-        if (!cur) { skipped++; continue }
-        await prisma.excelRow.update({
-          where: { id },
-          data: { data: c.prevData ?? c.nextData ?? {}, version: { increment: 1 } },
-        })
+        await prisma.excelRow.update({ where: { id: u.id }, data: { data: u.data, version: { increment: 1 } } })
         restored++
       } catch { skipped++ }
     }

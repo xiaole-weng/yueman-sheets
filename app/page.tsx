@@ -47,60 +47,65 @@ export default function HomePage() {
 
   return (
     <div className="max-w-6xl mx-auto p-4">
-      <div className="grid md:grid-cols-2 gap-4">
-        <div>
-          <div className="text-lg font-semibold text-slate-700 mb-2">日历</div>
-          <ChineseCalendar />
-        </div>
-
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-          <div className="text-lg font-semibold text-slate-700 mb-2">共享</div>
-          {items.length === 0 ? <div className="h-16" /> : (
-            <ul className="space-y-2 max-h-24 overflow-auto">
-              {items.map(it => (
-                <li key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                  <span className="text-base font-medium truncate">{it.title}</span>
-                  {it.type === 'link' && it.url && (
-                    <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base shrink-0">打开</a>
-                  )}
-                  {it.type === 'file' && it.fileId && (
-                    <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base shrink-0">下载</a>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col items-center justify-center">
-          <div className="text-lg font-semibold text-slate-700 mb-2">时间</div>
-          <div className="text-lg text-slate-500" suppressHydrationWarning>{dateStr}</div>
-          <div className="text-5xl font-bold text-blue-700 mt-2 tabular-nums" suppressHydrationWarning>{timeStr}</div>
-          <div className="text-sm text-slate-400 mt-2">北京时间</div>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-          <div className="text-lg font-semibold text-slate-700 mb-3">备忘录</div>
-          <div className="flex gap-2 mb-3">
-            <input
-              className="border border-slate-300 rounded-lg p-3 flex-1 text-lg"
-              placeholder="输入备忘内容"
-              value={memoText}
-              onChange={e => setMemoText(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') addMemo() }}
-            />
-            <button onClick={addMemo} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-lg">添加</button>
+      <div className="grid md:grid-cols-2 gap-4 items-start">
+        <div className="space-y-4">
+          <div>
+            <div className="text-lg font-semibold text-slate-700 mb-2">日历</div>
+            <ChineseCalendar />
           </div>
-          {memos.length > 0 ? (
-            <ul className="space-y-2 max-h-48 overflow-auto">
-              {memos.map(m => (
-                <li key={m.id} className="flex items-center justify-between gap-2 text-lg bg-slate-50 rounded-lg px-3 py-2">
-                  <span className="break-words">{m.text}</span>
-                  <button onClick={() => delMemo(m.id)} className="text-red-500 text-base shrink-0">删除</button>
-                </li>
-              ))}
-            </ul>
-          ) : <div className="text-base text-slate-400">暂无备忘</div>}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col items-center justify-center">
+            <div className="text-lg font-semibold text-slate-700 mb-2">时间</div>
+            <div className="text-lg text-slate-500" suppressHydrationWarning>{dateStr}</div>
+            <div className="text-5xl font-bold text-blue-700 mt-2 tabular-nums" suppressHydrationWarning>{timeStr}</div>
+            <div className="text-sm text-slate-400 mt-2">北京时间</div>
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 h-80 flex flex-col">
+            <div className="text-lg font-semibold text-slate-700 mb-2 shrink-0">共享</div>
+            <div className="flex-1 overflow-auto">
+              {items.length === 0 ? null : (
+                <ul className="space-y-2">
+                  {items.map(it => (
+                    <li key={it.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                      <span className="text-base font-medium truncate">{it.title}</span>
+                      {it.type === 'link' && it.url && (
+                        <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base shrink-0">打开</a>
+                      )}
+                      {it.type === 'file' && it.fileId && (
+                        <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base shrink-0">下载</a>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+            <div className="text-lg font-semibold text-slate-700 mb-3">备忘录</div>
+            <div className="flex gap-2 mb-3">
+              <input
+                className="border border-slate-300 rounded-lg p-3 flex-1 text-lg"
+                placeholder="输入备忘内容"
+                value={memoText}
+                onChange={e => setMemoText(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') addMemo() }}
+              />
+              <button onClick={addMemo} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-lg">添加</button>
+            </div>
+            {memos.length > 0 ? (
+              <ul className="space-y-2 max-h-48 overflow-auto">
+                {memos.map(m => (
+                  <li key={m.id} className="flex items-center justify-between gap-2 text-lg bg-slate-50 rounded-lg px-3 py-2">
+                    <span className="break-words">{m.text}</span>
+                    <button onClick={() => delMemo(m.id)} className="text-red-500 text-base shrink-0">删除</button>
+                  </li>
+                ))}
+              </ul>
+            ) : <div className="text-base text-slate-400">暂无备忘</div>}
+          </div>
         </div>
       </div>
     </div>

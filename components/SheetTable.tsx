@@ -296,17 +296,29 @@ export function SheetTable({
     }
     setLoading(true)
     try {
+      const first = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=500`).then(r => r.json()).catch(() => ({}))
+      const firstList: Row[] = first.rows || []
+      if (firstList.length) {
+        setRows(firstList)
+        rowsCache.set(sheetId, firstList)
+        rowsRef.current = firstList
+        setLoading(false)
+      }
       const pageSize = 2000
-      let offset = 0
-      let all: Row[] = []
-      while (true) {
+      let offset = firstList.length
+      let all = firstList
+      while (all.length < (first.total ?? all.length)) {
         const res = await fetch(`/api/rows?sheetId=${sheetId}&offset=${offset}&limit=${pageSize}`)
         if (!res.ok) break
         const data = await res.json()
         const list: Row[] = data.rows || []
+        if (!list.length) break
         all = all.concat(list)
+        offset += list.length
+        setRows(all)
+        rowsCache.set(sheetId, all)
+        rowsRef.current = all
         if (list.length < pageSize) break
-        offset += pageSize
         if (offset > 200000) break
       }
       setRows(all)
@@ -885,7 +897,7 @@ export function SheetTable({
     const data = res.ok ? await res.json().catch(() => ({})) : {}
     let list = Array.isArray(data.list) ? data.list : []
     list = list.filter((h: any) => new Date(h.changedAt).getTime() >= since)
-    list.sort((a, b) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
+    list.sort((a: any, b: any) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
     setHistory(list)
     setHistoryOpen(true)
   }
@@ -1238,7 +1250,7 @@ export function SheetTable({
 
       {historyOpen && (
         <div className="history-panel border border-black rounded p-3 bg-white">
-          <div className="font-bold mb-2">历史记录（最近 200 条）</div>
+          <div className="font-bold mb-2">历史记录（近 6 个月，最多 500 条）</div>
           <ul className="space-y-1 text-sm max-h-64 overflow-auto">
             {history.map(h => {
               const changes = Array.isArray(h.snapshot?.changes) ? h.snapshot.changes : []
@@ -1570,6 +1582,12 @@ export function SheetTable({
                       {r._blank ? '' : start + i + 1}
                     </td>
                     {cols.map((c, ci) => {
+                      const merge = r.data.__merge as any
+                      const isTopLeft = merge && typeof merge === 'object' && merge.r1 === globalRowIdx && merge.c1 === ci
+                      const inMergeRange = merge && typeof merge === 'object' && globalRowIdx >= merge.r1 && globalRowIdx <= merge.r2 && ci >= merge.c1 && ci <= merge.c2
+                      if (inMergeRange && !isTopLeft) return null
+                      const colSpan = isTopLeft ? (Number(merge.c2) - Number(merge.c1) + 1) : 1
+                      const rowSpan = isTopLeft ? (Number(merge.r2) - Number(merge.r1) + 1) : 1
                       const isEditing = editingCell?.rowId === r.id && editingCell?.colKey === c.key
                       const isCellSel = selectedRow === r.id && selectedCol === c.key
                       const isColSel = selectedCol === c.key && selectedRow == null
@@ -1579,6 +1597,8 @@ export function SheetTable({
                       return (
                         <td
                           key={c.key}
+                          colSpan={colSpan}
+                          rowSpan={rowSpan}
                           style={{ ...cellStyle(r, c.key), border: '1px solid #000' }}
                           className={`p-1 relative select-none ${isCellSel || isRowSel || isColSel || inRange ? orangeBox : ''}`}
                           onMouseDown={(e) => {
@@ -1600,8 +1620,8 @@ export function SheetTable({
                             setAllSelected(false)
                             rootRef.current?.focus()
                           }}
-                          onMouseEnter={() => {
-                            if (!draggingRef.current || !draggingStartRef.current) return
+                          onMouseEnter={(e) => {
+                            if (!(e.buttons === 1) || !draggingStartRef.current) return
                             const s = draggingStartRef.current
                             setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
