@@ -11,6 +11,7 @@ export default function FileDetailPage() {
   const [sheetId, setSheetId] = useState<number | null>(null)
   const [pages, setPages] = useState<any[]>([])
   const [activePage, setActivePage] = useState<number | null>(null)
+  const [meName, setMeName] = useState('')
   const initialized = useRef(false)
 
   async function loadFile() {
@@ -18,33 +19,40 @@ export default function FileDetailPage() {
     if (res.ok) {
       const data = await res.json()
       setFile(data.file)
-      if (!initialized.current && data.file.sheets[0]) {
+      if (!initialized.current && data.file.sheets?.[0]) {
         setSheetId(data.file.sheets[0].id)
         initialized.current = true
+      }
+      if (data.file.parseStatus !== 'done') {
+        fetch(`/api/files/${id}/parse`, { method: 'POST' }).catch(() => {})
       }
     }
   }
 
   async function loadPages() {
     const res = await fetch('/api/pages')
-    if (res.ok) setPages((await res.json()).pages || [])
+    if (res.ok) {
+      const d: any = await res.json().catch(() => ({}))
+      setPages(Array.isArray(d?.pages) ? d.pages : [])
+    }
   }
 
   useEffect(() => {
     loadFile()
     loadPages()
     const timer = setInterval(() => {
-      if (!file || file.parseStatus === 'parsing') loadFile()
+      if (!file || file.parseStatus === 'parsing' || file.parseStatus === 'pending' || file.parseStatus === 'error') loadFile()
     }, 2000)
     return () => clearInterval(timer)
   }, [id, file?.parseStatus])
 
-  // 详情页隐藏侧栏，只在顶部显示用户名
-  const [meName, setMeName] = useState('')
   useEffect(() => {
-    fetch('/api/auth/me').then(r => r.json()).then(d => {
-      if (d?.user?.username) setMeName(d.user.username)
-    }).catch(() => {})
+    fetch('/api/auth/me')
+      .then(r => r.ok ? r.json() : { user: null })
+      .then((d: any) => {
+        if (d?.user?.username) setMeName(d.user.username)
+      })
+      .catch(() => {})
   }, [])
 
   async function addPage() {
@@ -56,16 +64,16 @@ export default function FileDetailPage() {
       body: JSON.stringify({ name }),
     })
     if (res.ok) {
-      const d = await res.json()
-      if (d.page?.sheetId) {
-        setPages((ps) => [...ps, d.page])
+      const d: any = await res.json().catch(() => ({}))
+      if (d?.page?.sheetId) {
+        setPages(ps => [...ps, d.page])
         setActivePage(d.page.id)
       } else {
         await loadPages()
-        setActivePage(d.page.id)
+        if (d?.page?.id) setActivePage(d.page.id)
       }
     } else {
-      alert('新增页面失败：' + (await res.text()))
+      alert('新增页面失败：' + (await res.text().catch(() => '')))
     }
   }
 
@@ -73,7 +81,7 @@ export default function FileDetailPage() {
     if (!confirm(`确定删除页面「${pageName}」？`)) return
     const res = await fetch(`/api/pages/${pageId}`, { method: 'DELETE' })
     if (res.ok) {
-      setPages((ps) => ps.filter((p) => p.id !== pageId))
+      setPages(ps => ps.filter(p => p.id !== pageId))
       if (activePage === pageId) setActivePage(null)
     } else {
       alert('删除失败')
@@ -81,8 +89,8 @@ export default function FileDetailPage() {
   }
 
   if (!file) return <div className="p-6">加载中…</div>
-  const sheet = file.sheets.find((s: any) => s.id === sheetId)
-  const page = pages.find((p) => p.id === activePage)
+  const sheet = file.sheets?.find((s: any) => s.id === sheetId)
+  const page = pages.find(p => p.id === activePage)
 
   const defaultPageColumns = Array.from({ length: 10 }).map((_, i) => ({
     key: `col${i}`,
@@ -93,6 +101,7 @@ export default function FileDetailPage() {
   return (
     <div className="p-4 space-y-3">
       <HideSidebar username={meName} />
+
       <div className="flex items-center justify-between">
         <h1 className="text-lg font-bold">{file.fileName}</h1>
         <a href={`/api/export/${id}`} className="border rounded px-3 py-1.5 text-sm bg-white">导出 Excel</a>
@@ -101,9 +110,10 @@ export default function FileDetailPage() {
       {file.parseStatus === 'parsing' && <div className="text-sm text-blue-600">正在解析…</div>}
       {file.parseStatus === 'done' && <div className="text-sm text-green-600">解析完成</div>}
       {file.parseStatus === 'error' && <div className="text-sm text-red-600">解析失败：{file.parseError}</div>}
+      {file.parseStatus === 'pending' && <div className="text-sm text-slate-500">等待解析…</div>}
 
       <div className="flex gap-1 flex-wrap items-center">
-        {file.sheets.map((s: any) => (
+        {(file.sheets || []).map((s: any) => (
           <button
             key={s.id}
             onClick={() => { setSheetId(s.id); setActivePage(null) }}
@@ -112,7 +122,7 @@ export default function FileDetailPage() {
             {s.name}
           </button>
         ))}
-        {pages.map((p) => (
+        {pages.map(p => (
           <span key={p.id} className="inline-flex items-center">
             <button
               onClick={() => { setActivePage(p.id); setSheetId(null) }}
@@ -138,7 +148,7 @@ export default function FileDetailPage() {
         <SheetTable
           key={sheet.id}
           sheetId={sheet.id}
-          columns={sheet.columns}
+          columns={sheet.columns || []}
           conditions={sheet.conditions || []}
           readOnly={false}
         />
