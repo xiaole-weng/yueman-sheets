@@ -4,18 +4,31 @@ import { requireUser } from '@/lib/auth'
 
 export async function GET() {
   const user = await requireUser()
-  const where: any = { deletedAt: null }
-  if (user.role === 'user') where.ownerId = user.id
-  const files = await prisma.excelFile.findMany({
-    where,
-    orderBy: { createdAt: 'desc' },
-    select: {
-      id: true, fileName: true, fileType: true, size: true,
-      parsed: true, parseStatus: true, parseError: true, createdAt: true,
-      sheets: { select: { id: true, name: true } },
-    },
+  const isAdmin = user.role === 'admin' || user.role === 'super_admin'
+  const where: any = { deletedAt: null, NOT: { fileName: { startsWith: '__' } } }
+  if (!isAdmin) where.ownerId = user.id
+  const [files, owners] = await Promise.all([
+    prisma.excelFile.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true, ownerId: true, fileName: true, fileType: true, size: true,
+        parsed: true, parseStatus: true, parseError: true, createdAt: true,
+        sheets: { select: { id: true, name: true } },
+      },
+    }),
+    isAdmin
+      ? prisma.user.findMany({ select: { id: true, username: true }, orderBy: { username: 'asc' } })
+      : Promise.resolve([]),
+  ])
+  const ownerNames = new Map(owners.map(owner => [owner.id, owner.username]))
+  return Response.json({
+    files: files.map(file => ({
+      ...file,
+      ownerName: isAdmin ? ownerNames.get(file.ownerId) || `用户 ${file.ownerId}` : user.username,
+    })),
+    canViewAll: isAdmin,
   })
-  return Response.json({ files })
 }
 
 export async function POST(req: NextRequest) {

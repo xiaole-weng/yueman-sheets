@@ -35,10 +35,11 @@ export async function POST(req: NextRequest) {
   const queue: Array<() => Promise<void>> = rows.map((r, index) => {
     if (r && Number.isFinite(Number(r.id)) && Number(r.id) > 0) {
       return async () => {
-        savedRows[index] = await prisma.excelRow.update({
-          where: { id: Number(r.id) },
+        await prisma.excelRow.updateMany({
+          where: { id: Number(r.id), sheetId: sheetId! },
           data: { data: r.data },
         })
+        savedRows[index] = null
       }
     }
     const rowIndex = nextIndex++
@@ -57,5 +58,9 @@ export async function POST(req: NextRequest) {
   }
   await Promise.all(Array.from({ length: 5 }).map(() => run()))
 
-  return Response.json({ ok: true, count: rows.length, ...(reason === 'paste' ? { rows: savedRows } : {}) })
+  return Response.json({
+    ok: true,
+    count: rows.length,
+    ...(reason === 'paste' || reason === 'merge-cells' ? { rows: savedRows } : {}),
+  })
 }

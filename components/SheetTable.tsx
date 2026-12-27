@@ -212,6 +212,7 @@ export function SheetTable({
   const [editingCol, setEditingCol] = useState<string | null>(null)
   const [editingCell, setEditingCell] = useState<{ rowId: number; colKey: string } | null>(null)
   const [editValue, setEditValue] = useState('')
+  const [formulaDraft, setFormulaDraft] = useState<string | null>(null)
   const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
   const [allSelected, setAllSelected] = useState(false)
   const [history, setHistory] = useState<any[]>([])
@@ -262,6 +263,10 @@ export function SheetTable({
   }, [sheetId])
 
   useEffect(() => {
+    setFormulaDraft(null)
+  }, [selectedRow, selectedCol, sheetId])
+
+  useEffect(() => {
     saveFilterCache(sheetId, { query, filters, colorBg, colorFont, scrollTop })
   }, [sheetId, query, filters, colorBg, colorFont, scrollTop])
 
@@ -294,7 +299,12 @@ export function SheetTable({
   async function loadAll(force = false) {
     if (!force) {
       const cached = rowsCache.get(sheetId)
-      if (cached && cached.length > 0) setRows(cached)
+      if (cached) {
+        setRows(cached)
+        rowsRef.current = cached
+        setLoading(false)
+        return
+      }
     }
     setLoading(true)
     try {
@@ -829,22 +839,40 @@ export function SheetTable({
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
     if (r1 === r2 && c1 === c2) return alert('请先拖选多个单元格')
-    const selRows = allRows.slice(r1, r2 + 1).filter(r => !r._blank)
-    if (selRows.length === 0) return
-    const anchor = selRows[0]
+    const selectedRows = allRows.slice(r1, r2 + 1)
     const anchorCol = cols[c1]
-    if (!anchorCol) return
+    if (!selectedRows.length || !anchorCol) return
+
+    const prev = rowsRef.current
+    pushUndoSnapshot(prev)
+    const nextRows = [...prev]
+    const rowPositions = new Map(prev.map((row, index) => [row.id, index]))
+    let nextRowIndex = prev.reduce((max, row) => Math.max(max, row.rowIndex), 0) + 1
+    let tempId = -Date.now()
+    const rowsToMerge = selectedRows.map(selected => {
+      if (!selected._blank && rowPositions.has(selected.id)) return selected
+      const created: Row = {
+        id: tempId--,
+        rowIndex: nextRowIndex++,
+        data: { ...selected.data },
+        version: 0,
+      }
+      rowPositions.set(created.id, nextRows.length)
+      nextRows.push(created)
+      return created
+    })
 
     const mergedText: string[] = []
-    selRows.forEach(row => {
+    rowsToMerge.forEach(row => {
       for (let ci = c1; ci <= c2; ci++) {
         const col = cols[ci]
         const value = col ? String(row.data[col.key] ?? '').trim() : ''
         if (value) mergedText.push(value)
       }
     })
+    const anchor = rowsToMerge[0]
     const merge = { r1, c1, r2, c2, rowId: anchor.id, colKey: anchorCol.key }
-    const updates = selRows.map((row, idx) => {
+    const updates = rowsToMerge.map((row, idx) => {
       const nextData = { ...row.data, __merge: merge }
       for (let ci = c1; ci <= c2; ci++) {
         const col = cols[ci]
@@ -853,24 +881,40 @@ export function SheetTable({
       if (idx === 0) nextData[anchorCol.key] = mergedText.join(' ')
       return { row, nextData }
     })
-
-    const prev = rowsRef.current
-    pushUndoSnapshot(prev)
-    const updatesById = new Map(updates.map(update => [update.row.id, update.nextData]))
-    const nextRows = prev.map(row => {
-      const nextData = updatesById.get(row.id)
-      return nextData ? { ...row, data: nextData } : row
+    updates.forEach(update => {
+      const index = rowPositions.get(update.row.id)
+      if (index !== undefined) nextRows[index] = { ...nextRows[index], data: update.nextData }
     })
     updateRows(nextRows)
-    const affected = new Set(updates.map(u => u.row.id))
-    await logSheetHistory('merge-cells', prev, nextRows, affected)
-    const payload = updates.map(u => ({ id: u.row.id, data: u.nextData }))
-    for (const batch of chunk(payload, 100)) {
-      await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch, reason: 'merge-cells' }),
-      })
+
+    const affected = new Set(updates.filter(update => update.row.id > 0).map(update => update.row.id))
+    void logSheetHistory('merge-cells', prev, nextRows, affected)
+    const payload = updates.map(update => ({
+      id: update.row.id > 0 ? update.row.id : null,
+      data: update.nextData,
+      ...(update.row.id < 0 ? { tempId: update.row.id } : {}),
+    }))
+
+    try {
+      for (const batch of chunk(payload, 100)) {
+        const res = await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'merge-cells' }),
+        })
+        if (!res.ok) throw new Error('合并保存失败')
+        const result: any = await res.json().catch(() => ({}))
+        const savedRows: Row[] = Array.isArray(result.rows) ? result.rows : []
+        const replacements = new Map<number, Row>()
+        batch.forEach((item, index) => {
+          if (item.tempId !== undefined && savedRows[index]) replacements.set(item.tempId, savedRows[index])
+        })
+        if (replacements.size) updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
+      }
+    } catch {
+      rowsCache.delete(sheetId)
+      await loadAll(true)
+      alert('合并保存失败，请重试')
     }
   }
 
@@ -1046,6 +1090,15 @@ export function SheetTable({
       if (String(raw) !== editValue) saveCell(row, editingCell.colKey, editValue)
     }
     setEditingCell(null)
+  }
+
+  function commitFormulaEdit() {
+    if (formulaDraft === null) return
+    const row = selectedRow != null ? allRows.find(r => r.id === selectedRow) : null
+    if (row && selectedCol && String(row.data[selectedCol] ?? '') !== formulaDraft) {
+      void saveCell(row, selectedCol, formulaDraft)
+    }
+    setFormulaDraft(null)
   }
 
   function copySelection() {
@@ -1266,9 +1319,38 @@ export function SheetTable({
   const orangeBox = 'outline outline-2 outline-orange-500 -outline-offset-1 z-20'
   const redWhole = 'outline outline-4 outline-red-600 -outline-offset-2 z-30'
   const tableWidth = cols.reduce((s, c) => s + (c.width || 100), 48)
+  const formulaRow = selectedRow != null ? allRows.find(row => row.id === selectedRow) : null
+  const formulaCol = selectedCol ? cols.find(col => col.key === selectedCol) : null
+  const formulaValue = formulaRow && formulaCol ? String(formulaRow.data[formulaCol.key] ?? '') : ''
 
   return (
     <div ref={rootRef} className="space-y-2 outline-none" onKeyDown={handleKeyDown} tabIndex={-1}>
+      <div className="flex items-start gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm">
+        <div className="w-36 shrink-0 pt-2">
+          <div className="text-xs font-semibold text-slate-600 truncate">{formulaCol?.label || '单元格内容'}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Enter 保存，Shift+Enter 换行</div>
+        </div>
+        <textarea
+          rows={2}
+          value={formulaDraft ?? formulaValue}
+          readOnly={readOnly || !formulaRow || !formulaCol}
+          onChange={e => setFormulaDraft(e.target.value)}
+          onBlur={commitFormulaEdit}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              commitFormulaEdit()
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              setFormulaDraft(null)
+            }
+          }}
+          placeholder="选择单元格后，可在这里查看完整内容并直接修改"
+          className="flex-1 min-w-0 resize-y rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm leading-6 text-slate-800 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100 read-only:bg-slate-50"
+          spellCheck={false}
+        />
+      </div>
       <div className="toolbar flex items-center gap-2 flex-wrap text-sm">
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="查找…" className="border border-black rounded px-2 py-1" />
         <label className="flex items-center gap-1">
