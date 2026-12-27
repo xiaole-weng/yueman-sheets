@@ -1,7 +1,6 @@
 import './globals.css'
 import Link from 'next/link'
 import { getSession } from '@/lib/auth'
-import SidebarCalendar from '@/components/SidebarCalendar'
 
 export const metadata = {
   title: '云端表格',
@@ -79,12 +78,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </div>
           </aside>
 
-          <main id="app-main" className="flex-1 min-w-0 p-4">
-            <div className="flex justify-end mb-4">
-              <SidebarCalendar />
-            </div>
-            {children}
-          </main>
+          <main id="app-main" className="flex-1 min-w-0 p-4">{children}</main>
         </div>
       </body>
     </html>

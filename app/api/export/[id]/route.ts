@@ -11,6 +11,36 @@ function toArgb(hex: string): string {
   return 'FF000000'
 }
 
+function colKeyToLetter(key: string): string {
+  // col_0 -> A, col_25 -> Z, col_26 -> AA
+  const idx = Number(String(key).replace(/^col_/, ''))
+  let n = Number.isFinite(idx) ? idx : 0
+  let s = ''
+  while (n >= 0) {
+    s = String.fromCharCode(65 + (n % 26)) + s
+    n = Math.floor(n / 26) - 1
+  }
+  return s
+}
+
+function cellToExport(v: any): any {
+  if (v == null) return ''
+  if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') return v
+  if (v instanceof Date) return v
+  if (typeof v === 'object') {
+    if ('result' in v) return cellToExport((v as any).result)
+    if ('text' in v) return (v as any).text
+    if ('richText' in v && Array.isArray((v as any).richText)) {
+      return (v as any).richText.map((t: any) => t.text || '').join('')
+    }
+    if ('formula' in v || 'sharedFormula' in v) {
+      const r = (v as any).result
+      if (r !== undefined) return cellToExport(r)
+    }
+  }
+  return String(v)
+}
+
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
@@ -44,23 +74,31 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   for (const s of file.sheets) {
     const ws = writer.addWorksheet(s.name)
     const cols = (s.columns as any[]) || []
-    ws.addRow(cols.map(c => c.label)).commit()
-
     const colWidths = (s.colWidths as any) || {}
+
+    // 表头
+    const headerRow = ws.addRow(cols.map(c => c.label ?? c.title ?? c.key))
     cols.forEach((c, idx) => {
-      const w = colWidths[c.key]
-      if (typeof w === 'number' && w > 0) ws.getColumn(idx + 1).width = w
+      const cell = headerRow.getCell(idx + 1)
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } }
+      cell.alignment = { vertical: 'middle', horizontal: 'center' }
+    })
+    headerRow.commit()
+
+    // 列宽（优先 colWidths，其次 col.width）
+    cols.forEach((c, idx) => {
+      let w = Number(colWidths[c.key] ?? c.width ?? 100)
+      if (Number.isFinite(w) && w > 0) {
+        // 网页 px 约按 7px ≈ 1 字符宽度换算
+        ws.getColumn(idx + 1).width = Math.max(8, Math.round(w / 7))
+      }
     })
 
-    const merges = (s.merges as any) || []
-    if (Array.isArray(merges)) {
-      merges.forEach((ref: any) => {
-        try { ws.mergeCells(String(ref)) } catch {}
-      })
-    }
-
+    // 读取数据行（排除标记行）
     const PAGE = 500
     let offset = 0
+    const allRows: any[] = []
     while (true) {
       const rows = await prisma.excelRow.findMany({
         where: { sheetId: s.id },
@@ -71,22 +109,70 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       if (!rows.length) break
       for (const r of rows) {
         const data = (r.data as any) || {}
-        if (data.__deleted) continue
-        const row = ws.addRow(cols.map(c => data[c.key] ?? ''))
-        const styles = (data.__styles || {}) as Record<string, any>
-        cols.forEach((c, idx) => {
-          const st = styles[c.key]
-          if (!st) return
-          const cell = row.getCell(idx + 1)
-          if (st.font) cell.font = { ...(cell.font || {}), color: { argb: toArgb(st.font) } }
-          if (st.bg) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(st.bg) } }
-        })
-        row.commit()
+        if (data.__deleted || data.__summary || data.__empty) continue
+        allRows.push({ r, data })
       }
       offset += PAGE
     }
 
-    const conditions = (s.conditions as any) || []
+    // 当前筛选/排序：前端可以把筛选条件通过 query 传过来（可选）
+    // ?filterCol=col_2&filterValues=a,b,c&sortCol=col_0&sortDir=asc
+    const filterCol = req.nextUrl.searchParams.get('filterCol')
+    const filterValuesRaw = req.nextUrl.searchParams.get('filterValues')
+    const sortCol = req.nextUrl.searchParams.get('sortCol')
+    const sortDir = req.nextUrl.searchParams.get('sortDir') || 'asc'
+
+    let outRows = [...allRows]
+    if (filterCol && filterValuesRaw) {
+      const set = new Set(filterValuesRaw.split('\u0001').map(v => v))
+      outRows = outRows.filter(({ data }) => set.has(String(data[filterCol] ?? '').trim()))
+    }
+    if (sortCol) {
+      const dir = sortDir === 'desc' ? -1 : 1
+      outRows.sort((a, b) => {
+        const av = String(a.data[sortCol] ?? '')
+        const bv = String(b.data[sortCol] ?? '')
+        const an = Number(av), bn = Number(bv)
+        if (Number.isFinite(an) && Number.isFinite(bn)) return (an - bn) * dir
+        return av.localeCompare(bv) * dir
+      })
+    }
+
+    // 写数据行（含样式）
+    for (const { data } of outRows) {
+      const row = ws.addRow(cols.map(c => cellToExport(data[c.key] ?? '')))
+      const styles = (data.__styles || {}) as Record<string, any>
+      cols.forEach((c, idx) => {
+        const st = styles[c.key]
+        if (!st) return
+        const cell = row.getCell(idx + 1)
+        if (st.font) {
+          cell.font = { ...(cell.font || {}), color: { argb: toArgb(st.font) } }
+        }
+        if (st.bg) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(st.bg) } }
+        }
+      })
+      row.commit()
+    }
+
+    // 合并单元格：按 __merge 写回（r1/c1/r2/c2 是网页 allRows 下标；
+    // 导出里排除空行后行号可能略有偏差，这里按导出顺序累计行号）
+    const mergeList: string[] = []
+    outRows.forEach(({ data }, i) => {
+      const m = data.__merge
+      if (m && typeof m === 'object') {
+        const r1 = i + 2
+        const r2 = r1 + (Number(m.r2) - Number(m.r1))
+        const c1 = Number(m.c1) + 1
+        const c2 = Number(m.c2) + 1
+        mergeList.push(`${colKeyToLetter('col_' + (c1 - 1))}${r1}:${colKeyToLetter('col_' + (c2 - 1))}${r2}`)
+      }
+    })
+    mergeList.forEach(ref => { try { ws.mergeCells(ref) } catch {} })
+
+    // 条件格式：把 sheet.conditions 原样写回（expression 类型为主）
+    const conditions = (s.conditions as any[]) || []
     if (Array.isArray(conditions)) {
       conditions.forEach((cond: any) => {
         try {
@@ -109,6 +195,13 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         } catch {}
       })
     }
+
+    // 自动筛选（打开表头筛选下拉）
+    try {
+      const lastCol = cols.length ? colKeyToLetter(cols[cols.length - 1].key) : 'A'
+      const lastRow = Math.max(1, outRows.length + 1)
+      ws.autoFilter = `A1:${lastCol}${lastRow}`
+    } catch {}
 
     ws.commit()
   }

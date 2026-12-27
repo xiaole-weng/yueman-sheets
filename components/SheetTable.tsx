@@ -280,6 +280,15 @@ export function SheetTable({
     return () => document.removeEventListener('mousedown', onDocMouseDown)
   }, [])
 
+  useEffect(() => {
+    function onDocMouseDown(e: MouseEvent) {
+      const t = e.target as HTMLElement
+      if (!t.closest('.history-panel') && !t.closest('[data-history-btn]')) setHistoryOpen(false)
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return () => document.removeEventListener('mousedown', onDocMouseDown)
+  }, [])
+
   async function loadAll(force = false) {
     if (!force) {
       const cached = rowsCache.get(sheetId)
@@ -446,10 +455,7 @@ export function SheetTable({
       const set = new Set<string>()
       rows.forEach(r => {
         if (r.data.__deleted || r.data.__summary || r.data.__empty) return
-        const val = String(r.data[c.key] ?? '').trim()
-        set.add(val)
-        const st = rowStatusOf(r)
-        if (st) set.add(st)
+        set.add(String(r.data[c.key] ?? '').trim())
       })
       map[c.key] = Array.from(set).sort()
     })
@@ -470,9 +476,7 @@ export function SheetTable({
         } else {
           const matched = Array.from(set).some(sv => {
             const target = sv === '(空)' ? '' : sv
-            if (target === val) return true
-            if (val === '' && target && STATUS_EMOJIS.has(target)) return rowStatusOf(r) === target
-            return false
+            return target === val
           })
           if (!matched) return false
         }
@@ -867,17 +871,16 @@ export function SheetTable({
   }
 
   async function openHistory() {
-    const results = await Promise.all([
-      fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=500`).then(r => r.json()),
-    ])
-    const merged = results
-      .flatMap(r => r.list || [])
-      .sort((a, b) => new Date(b.changedAt).getTime() - new Date(a.changedAt).getTime())
-    setHistory(merged)
+    const res = await fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=200`)
+    const data = res.ok ? await res.json().catch(() => ({})) : {}
+    const list = Array.isArray(data.list) ? data.list : []
+    list.sort((a, b) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
+    setHistory(list)
     setHistoryOpen(true)
   }
 
   async function restoreHistory(rowId: number, historyId: number, tableName = 'ExcelSheet') {
+    if (!confirm('确定恢复到这条历史？')) return
     const res = await fetch('/api/history/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1088,22 +1091,24 @@ export function SheetTable({
     updateRows(existingRows)
     const affected = new Set<number>()
     for (const p of payload) if (p.id) affected.add(p.id)
-    await logSheetHistory('paste', prev, existingRows, affected)
+    void logSheetHistory('paste', prev, existingRows, affected)
 
-    const batches = chunk(payload, 100)
-    const queue: Array<() => Promise<any>> = batches.map(batch => () =>
-      fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch, reason: 'paste' }),
-      })
-    )
-    await Promise.all(Array.from({ length: 2 }).map(async () => {
-      while (queue.length) {
-        const job = queue.shift()
-        if (job) await job()
-      }
-    }))
+    setTimeout(() => {
+      const batches = chunk(payload, 100)
+      const queue: Array<() => Promise<any>> = batches.map(batch => () =>
+        fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'paste' }),
+        })
+      )
+      Promise.all(Array.from({ length: 2 }).map(async () => {
+        while (queue.length) {
+          const job = queue.shift()
+          if (job) await job()
+        }
+      }))
+    }, 0)
   }
 
   function moveSelectedRow(delta: number) {
@@ -1201,7 +1206,7 @@ export function SheetTable({
         <button onClick={unmergeCells} className="border border-black rounded px-2 py-1">取消合并</button>
         <button disabled={selectedRow == null && selectedRows.size === 0} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
         <button disabled={selectedRow == null && selectedRows.size === 0 && !rangeSel} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
-        <button onClick={openHistory} className="border border-black rounded px-2 py-1">历史</button>
+        <button data-history-btn onClick={openHistory} className="border border-black rounded px-2 py-1">历史</button>
         <button onClick={undo} className="border border-black rounded px-2 py-1" title="撤销">⟲</button>
         <button onClick={redo} className="border border-black rounded px-2 py-1" title="恢复">⟳</button>
         <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
@@ -1219,20 +1224,26 @@ export function SheetTable({
       )}
 
       {historyOpen && (
-        <div className="border border-black rounded p-3 bg-white">
-          <div className="font-bold mb-2">历史记录（最近 500 条）</div>
+        <div className="history-panel border border-black rounded p-3 bg-white">
+          <div className="font-bold mb-2">历史记录（最近 200 条）</div>
           <ul className="space-y-1 text-sm max-h-64 overflow-auto">
-            {history.map(h => (
-              <li key={h.id} className="flex justify-between gap-2">
-                <span>
-                  {new Date(h.changedAt).toLocaleString('zh-CN', { hour12: false })} · {h.tableName} · {h.reason}
-                  {Array.isArray(h.snapshot?.changes) && (
-                    <span className="text-gray-500 ml-2">（改了 {h.snapshot.changes.length} 行）</span>
-                  )}
-                </span>
-                <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="text-blue-600 shrink-0">恢复</button>
-              </li>
-            ))}
+            {history.map(h => {
+              const changes = Array.isArray(h.snapshot?.changes) ? h.snapshot.changes : []
+              return (
+                <li key={h.id} className="flex justify-between gap-2">
+                  <span>
+                    {new Date(h.changedAt).toLocaleString('zh-CN', { hour12: false })} · {h.reason}
+                    {changes.length > 0 && <span className="text-gray-500 ml-2">（{changes.length} 行）</span>}
+                    {changes.slice(0, 2).map((c: any) => (
+                      <span key={c.id} className="text-xs text-gray-400 block">
+                        行 {c.id}：{Object.keys(c.nextData || {}).slice(0, 3).map(k => `${k}=${String(c.nextData?.[k] ?? '')}`).join(', ')}
+                      </span>
+                    ))}
+                  </span>
+                  <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="text-blue-600 shrink-0">恢复</button>
+                </li>
+              )
+            })}
           </ul>
           <button onClick={() => setHistoryOpen(false)} className="mt-2 text-gray-500">关闭</button>
         </div>
@@ -1568,8 +1579,8 @@ export function SheetTable({
                             setAllSelected(false)
                             rootRef.current?.focus()
                           }}
-                          onMouseEnter={() => {
-                            if (!draggingRef.current || !draggingStartRef.current) return
+                          onMouseEnter={(e) => {
+                            if (!(e.buttons === 1) || !draggingStartRef.current) return
                             const s = draggingStartRef.current
                             setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
