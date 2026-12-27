@@ -223,7 +223,7 @@ export function SheetTable({
   const undoStackRef = useRef<UndoItem[]>(undoCache.get(sheetId) || [])
   const redoStackRef = useRef<UndoItem[]>(redoCache.get(sheetId) || [])
   const rowsRef = useRef<Row[]>([])
-  const copiedRef = useRef<{ rows: string[][]; startRow: number; startCol: number } | null>(null)
+  const copiedRef = useRef<{ rows: string[][]; styles: Array<Array<Record<string, any>>>; startRow: number; startCol: number } | null>(null)
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
   const draggingStartRef = useRef<{ row: number; col: number } | null>(null)
@@ -832,7 +832,7 @@ export function SheetTable({
       }
       if (idx === 0) {
         nextData[cols[c1].key] = mergedText.join(' ')
-        nextData.__merge = { r1, c1, r2, c2 }
+        nextData.__merge = { r1, c1, r2, c2, rowId: row.id, colKey: cols[c1].key }
       }
       updates.push({ row, nextData })
     })
@@ -1036,17 +1036,22 @@ export function SheetTable({
       const c1 = Math.min(rangeSel.colA, rangeSel.colB)
       const c2 = Math.max(rangeSel.colA, rangeSel.colB)
       const lines: string[][] = []
+      const styles: Array<Array<Record<string, any>>> = []
       for (let ri = r1; ri <= r2; ri++) {
         const row = allRows[ri]
         const cells: string[] = []
+        const stRow: Array<Record<string, any>> = []
         for (let ci = c1; ci <= c2; ci++) {
           const col = cols[ci]
           cells.push(String(row?.data?.[col.key] ?? '').replace(/[\r\n]+/g, ' '))
+          const st = (row?.data?.__styles || {})[col.key] || {}
+          stRow.push(st)
         }
         lines.push(cells)
+        styles.push(stRow)
       }
       const text = lines.map(l => l.join('\t')).join('\n')
-      copiedRef.current = { rows: lines, startRow: r1, startCol: c1 }
+      copiedRef.current = { rows: lines, styles, startRow: r1, startCol: c1 }
       navigator.clipboard?.writeText(text).catch(() => {})
       return
     }
@@ -1055,12 +1060,14 @@ export function SheetTable({
     if (!row) return
     if (selectedCol) {
       const val = String(row.data[selectedCol] ?? '').replace(/[\r\n]+/g, ' ')
-      copiedRef.current = { rows: [[val]], startRow: 0, startCol: 0 }
+      const st = (row.data.__styles || {})[selectedCol] || {}
+      copiedRef.current = { rows: [[val]], styles: [[st]], startRow: 0, startCol: 0 }
       navigator.clipboard?.writeText(val).catch(() => {})
     } else {
       const cells = cols.map(c => String(row.data[c.key] ?? '').replace(/[\r\n]+/g, ' '))
+      const stRow = cols.map(c => (row.data.__styles || {})[c.key] || {})
       const line = cells.join('\t').replace(/[\r\n]+$/, '')
-      copiedRef.current = { rows: [cells], startRow: 0, startCol: 0 }
+      copiedRef.current = { rows: [cells], styles: [stRow], startRow: 0, startCol: 0 }
       navigator.clipboard?.writeText(line).catch(() => {})
     }
   }
@@ -1068,14 +1075,20 @@ export function SheetTable({
   async function pasteAtSelection(externalText?: string) {
     if (readOnly) return
     let matrix: string[][] | null = null
+    let styleMatrix: Array<Array<Record<string, any>>> | null = null
     if (externalText) {
       matrix = parseClipboardText(externalText)
+      styleMatrix = matrix.map(row => row.map(() => ({})))
     } else if (copiedRef.current?.rows?.length) {
       matrix = copiedRef.current.rows
+      styleMatrix = copiedRef.current.styles
     } else {
       try {
         const text = await navigator.clipboard.readText()
-        if (text) matrix = parseClipboardText(text)
+        if (text) {
+          matrix = parseClipboardText(text)
+          styleMatrix = matrix.map(row => row.map(() => ({})))
+        }
       } catch {}
     }
     if (!matrix || !matrix.length) return
@@ -1098,11 +1111,16 @@ export function SheetTable({
     for (let i = 0; i < matrix.length; i++) {
       const targetRow = allRows[rowStart + i]
       const data: Record<string, any> = { ...(targetRow?.data || {}) }
+      const styles: Record<string, any> = { ...(targetRow?.data?.__styles || {}) }
       for (let j = 0; j < matrix[i].length; j++) {
         const col = cols[colStart + j]
         if (!col) continue
         data[col.key] = matrix[i][j]
+        if (styleMatrix?.[i]?.[j]) {
+          styles[col.key] = styleMatrix[i][j]
+        }
       }
+      data.__styles = styles
       if (targetRow && !targetRow._blank) {
         const idx = existingRows.findIndex(r => r.id === targetRow.id)
         if (idx >= 0) existingRows[idx] = { ...existingRows[idx], data }
@@ -1130,9 +1148,7 @@ export function SheetTable({
           const job = queue.shift()
           if (job) await job()
         }
-      })).then(() => {
-        setTimeout(() => { loadAll(true).catch(() => {}) }, 800)
-      })
+      }))
     }, 0)
   }
 
@@ -1620,8 +1636,8 @@ export function SheetTable({
                             setAllSelected(false)
                             rootRef.current?.focus()
                           }}
-                          onMouseEnter={(e) => {
-                            if (!(e.buttons === 1) || !draggingStartRef.current) return
+                          onMouseEnter={() => {
+                            if (!draggingRef.current || !draggingStartRef.current) return
                             const s = draggingStartRef.current
                             setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
@@ -1695,12 +1711,28 @@ export function SheetTable({
   )
 }
 
+const COLOR_NAMES: Record<string, string> = {
+  '#FFFFFF': '白', '#C00000': '深红', '#FF0000': '红', '#FFC000': '橙',
+  '#FFFF00': '黄', '#92D050': '浅绿', '#00B050': '绿', '#00B0F0': '浅蓝',
+  '#0070C0': '蓝', '#002060': '深蓝', '#7030A0': '紫', '#000000': '黑',
+}
+
 function ColorPicker({ label, onPick }: { label: string; onPick: (c: string) => void }) {
   return (
-    <div className="flex items-center gap-1 border border-black rounded px-1 py-0.5">
+    <div className="flex items-center gap-1 border border-black rounded px-2 py-0.5">
       <span className="text-xs text-gray-500">{label}</span>
       {COLOR_PALETTE.map(c => (
-        <button key={c} onClick={() => onPick(c)} className="w-4 h-4 rounded border border-black" style={{ backgroundColor: c }} title={c} />
+        <button
+          key={c}
+          onClick={() => onPick(c)}
+          className="w-6 h-6 rounded border border-black flex items-center justify-center text-[10px]"
+          style={{ backgroundColor: c }}
+          title={COLOR_NAMES[c] || c}
+        >
+          <span style={{ color: c === '#FFFFFF' || c === '#FFFF00' ? '#000' : '#fff' }}>
+            {COLOR_NAMES[c] || c}
+          </span>
+        </button>
       ))}
     </div>
   )

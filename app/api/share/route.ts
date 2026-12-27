@@ -3,10 +3,12 @@ import { prisma } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
 export async function GET() {
-  const user = await requireUser()
+  await requireUser()
   const items = await prisma.shareItem.findMany({
-    where: user.role === 'user' ? { visible: true } : {},
+    where: { visible: true },
     orderBy: { createdAt: 'desc' },
+    take: 100,
+    select: { id: true, title: true, type: true, url: true, fileId: true, note: true, createdAt: true },
   })
   return Response.json({ items })
 }
@@ -16,10 +18,21 @@ export async function POST(req: NextRequest) {
   if (user.role !== 'admin' && user.role !== 'super_admin') {
     return Response.json({ error: '无权限' }, { status: 403 })
   }
-  const { title, type, url, fileId, note } = await req.json()
-  if (!title || !type) return Response.json({ error: '参数缺失' }, { status: 400 })
+  const body = await req.json().catch(() => ({}))
+  const title = String(body?.title || '').trim()
+  const type = String(body?.type || 'link')
+  if (!title) return Response.json({ error: '标题不能为空' }, { status: 400 })
   const item = await prisma.shareItem.create({
-    data: { title, type, url, fileId, note, createdBy: user.id },
+    data: {
+      title,
+      type,
+      url: body?.url ? String(body.url) : null,
+      fileId: body?.fileId ? Number(body.fileId) : null,
+      note: body?.note ? String(body.note) : null,
+      visible: true,
+      createdBy: user.id,
+    },
+    select: { id: true, title: true, type: true, url: true, fileId: true, note: true, createdAt: true },
   })
   return Response.json({ item })
 }
