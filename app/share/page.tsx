@@ -91,9 +91,13 @@ export default function SharePage() {
                 <div className="font-semibold text-slate-900">{it.title}</div>
                 {it.note && <div className="text-sm text-slate-500 mt-1">{it.note}</div>}
               </div>
-              <div>
-                {it.type === 'link' && it.url && <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-sm">打开链接 →</a>}
-                {it.type === 'file' && it.fileId && <a href={`/api/files/${it.fileId}`} target="_blank" rel="noreferrer" className="text-blue-600 text-sm">查看文件 →</a>}
+              <div className="flex items-center gap-2">
+                {it.type === 'link' && it.url && (
+                  <a href={it.url} target="_blank" rel="noreferrer" className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm">打开链接</a>
+                )}
+                {it.type === 'file' && it.fileId && (
+                  <a href={`/api/files/${it.fileId}`} download className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm">下载</a>
+                )}
               </div>
             </li>
           ))}

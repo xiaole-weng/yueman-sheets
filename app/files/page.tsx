@@ -70,13 +70,7 @@ export default function FilesPage() {
     <div className="space-y-4">
       <div className="flex items-center gap-2">
         <h1 className="text-2xl font-bold text-slate-900">文件</h1>
-        <input
-          ref={inputRef}
-          type="file"
-          accept=".xlsx,.xls,.zip"
-          className="hidden"
-          onChange={onUpload}
-        />
+        <input ref={inputRef} type="file" accept=".xlsx,.xls,.zip" className="hidden" onChange={onUpload} />
         <button
           onClick={() => inputRef.current?.click()}
           disabled={uploading}
@@ -84,7 +78,7 @@ export default function FilesPage() {
         >
           {uploading ? '上传中…' : '上传文件'}
         </button>
-        <button onClick={load} className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm ml-auto">
+        <button onClick={load} className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm">
           刷新
         </button>
       </div>
@@ -103,7 +97,7 @@ export default function FilesPage() {
               </a>
               <div className="mt-3 flex gap-2">
                 <button onClick={() => onExport(f.id, f.fileName)} className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700">
-                  导出 Excel
+                  下载
                 </button>
                 <button onClick={() => onDelete(f.id, f.fileName)} className="flex-1 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-medium text-red-600">
                   删除

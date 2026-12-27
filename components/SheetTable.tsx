@@ -486,11 +486,18 @@ export function SheetTable({
         const st = styles[colorCol]
         const matchBg = (color: string) => {
           const target = color === '__none__' ? '__none__' : normColor(color)
-          return normColor(st?.bg) === target
+          if (normColor(st?.bg) === target) return true
+          const stt = rowStatusOf(r)
+          if (stt === '✅' && target === '#C6EFCE') return true
+          return false
         }
         const matchFont = (color: string) => {
           const target = color === '__none__' ? '__none__' : normColor(color)
-          return normColor(st?.font) === target
+          if (normColor(st?.font) === target) return true
+          const stt = rowStatusOf(r)
+          if (stt === '❌' && target === '#DC2626') return true
+          if (stt === '🟢' && target === '#1D4ED8') return true
+          return false
         }
         if (colorBg.size > 0 && !Array.from(colorBg).some(matchBg)) return false
         if (colorFont.size > 0 && !Array.from(colorFont).some(matchFont)) return false
@@ -544,6 +551,10 @@ export function SheetTable({
         if (bg && bg !== '__none__') bgSet.add(bg)
         if (ft && ft !== '__none__') fontSet.add(ft)
       })
+      const stt = rowStatusOf(r)
+      if (stt === '✅') bgSet.add('#C6EFCE')
+      if (stt === '❌') fontSet.add('#DC2626')
+      if (stt === '🟢') fontSet.add('#1D4ED8')
     })
     return { bg: Array.from(bgSet).sort(), font: Array.from(fontSet).sort() }
   }, [rows, openCol])
@@ -794,27 +805,25 @@ export function SheetTable({
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
     if (r1 === r2 && c1 === c2) return alert('请先拖选多个单元格')
-    const topRow = allRows[r1]
-    if (!topRow) return
+    const selRows = allRows.slice(r1, r2 + 1).filter(r => !r._blank)
+    if (selRows.length === 0) return
     const mergedText: string[] = []
     const updates: { row: Row; nextData: Record<string, any> }[] = []
-    for (let ri = r1; ri <= r2; ri++) {
-      const row = allRows[ri]
-      if (!row) continue
+    selRows.forEach((row, idx) => {
       const nextData = { ...row.data }
       for (let ci = c1; ci <= c2; ci++) {
         const col = cols[ci]
         if (!col) continue
         const v = String(row.data[col.key] ?? '').trim()
         if (v) mergedText.push(v)
-        if (!(ri === r1 && ci === c1)) nextData[col.key] = ''
+        if (!(idx === 0 && ci === c1)) nextData[col.key] = ''
       }
-      if (ri === r1) {
+      if (idx === 0) {
         nextData[cols[c1].key] = mergedText.join(' ')
         nextData.__merge = { r1, c1, r2, c2 }
       }
       updates.push({ row, nextData })
-    }
+    })
     const prev = rowsRef.current
     pushUndoSnapshot(prev)
     const nextRows = prev.map(r => {
@@ -822,9 +831,9 @@ export function SheetTable({
       return u ? { ...r, data: u.nextData } : r
     })
     updateRows(nextRows)
-    const affected = new Set(updates.filter(u => !u.row._blank).map(u => u.row.id))
+    const affected = new Set(updates.map(u => u.row.id))
     await logSheetHistory('merge-cells', prev, nextRows, affected)
-    const payload = updates.filter(u => !u.row._blank).map(u => ({ id: u.row.id, data: u.nextData }))
+    const payload = updates.map(u => ({ id: u.row.id, data: u.nextData }))
     for (const batch of chunk(payload, 100)) {
       await fetch('/api/rows/batch', {
         method: 'POST',
@@ -1107,7 +1116,10 @@ export function SheetTable({
           const job = queue.shift()
           if (job) await job()
         }
-      }))
+      })).then(() => {
+        rowsCache.delete(sheetId)
+        loadAll(true)
+      })
     }, 0)
   }
 
@@ -1579,8 +1591,8 @@ export function SheetTable({
                             setAllSelected(false)
                             rootRef.current?.focus()
                           }}
-                          onMouseEnter={(e) => {
-                            if (!(e.buttons === 1) || !draggingStartRef.current) return
+                          onMouseEnter={() => {
+                            if (!draggingRef.current || !draggingStartRef.current) return
                             const s = draggingStartRef.current
                             setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
