@@ -29,7 +29,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
   await prisma.sheetPresence.deleteMany({ where: { sheetId, lastSeen: { lt: cutoff } } })
 
-  const [viewers, agg, viewState] = await Promise.all([
+  const [viewers, agg, viewState, latestHistory] = await Promise.all([
     prisma.sheetPresence.findMany({
       where: { sheetId, lastSeen: { gte: cutoff } },
       select: { userId: true, username: true, role: true },
@@ -41,6 +41,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       _count: { _all: true },
     }),
     prisma.sheetViewState.findUnique({ where: { sheetId } }),
+    prisma.recordHistory.findFirst({
+      where: { tableName: 'ExcelSheet', recordId: sheetId },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    }),
   ])
 
   // 增量同步：只返回上次同步后发生变化的行
@@ -50,7 +55,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const since = new Date(sinceParam)
     if (!Number.isNaN(since.getTime())) {
       changes = await prisma.excelRow.findMany({
-        where: { sheetId, updatedAt: { gt: since } },
+        where: { sheetId, updatedAt: { gte: since } },
         select: { id: true, rowIndex: true, data: true, version: true },
         orderBy: { rowIndex: 'asc' },
         take: 3000,
@@ -71,6 +76,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     me: { id: user.id, username: user.username, role: user.role },
     dataVersion,
     rowCount: agg._count._all,
+    historyVersion: latestHistory?.id || 0,
     changes,
     viewState: viewState && hasAdminViewer
       ? { payload: viewState.payload, updatedBy: viewState.updatedBy, updatedAt: viewState.updatedAt.getTime() }

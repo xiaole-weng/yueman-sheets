@@ -30,8 +30,9 @@ export async function POST(req: NextRequest) {
       select: { id: true, rowIndex: true, data: true },
       orderBy: { rowIndex: 'asc' },
     })
+    let historyId: number | null = null
     if (before.length > 0) {
-      await prisma.recordHistory.create({
+      const history = await prisma.recordHistory.create({
         data: {
           tableName: 'ExcelSheet',
           recordId: sheetId,
@@ -40,10 +41,11 @@ export async function POST(req: NextRequest) {
           reason: 'clear-all',
         },
       })
+      historyId = history.id
     }
 
     const result = await prisma.excelRow.deleteMany({ where: { sheetId } })
-    return Response.json({ ok: true, deleted: result.count })
+    return Response.json({ ok: true, deleted: result.count, historyId })
   }
 
   const rows = await prisma.excelRow.findMany({

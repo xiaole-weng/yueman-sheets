@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
-type UndoItem = { rows: Row[] }
+type UndoItem = { rows: Row[]; historyId?: number }
 type FilterState = {
   query: string
   filters: Record<string, Set<string>>
@@ -13,6 +13,7 @@ type FilterState = {
   condText: string
   condMode: 'contains' | 'eq' | 'neq' | 'gt' | 'lt'
   showYear: boolean
+  yearCols: Record<string, boolean>
   sortCol: string | null
   sortDir: 'asc' | 'desc'
   scrollTop: number
@@ -28,7 +29,6 @@ const COLOR_PALETTE = [
 const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
 
 const rowsCache = new Map<number, Row[]>()
-const revalidatedSheets = new Set<number>()
 const filterCache = new Map<number, FilterState>()
 const undoCache = new Map<number, UndoItem[]>()
 const redoCache = new Map<number, UndoItem[]>()
@@ -134,6 +134,7 @@ function saveFilterCache(sheetId: number, state: FilterState) {
         condText: v.condText,
         condMode: v.condMode,
         showYear: v.showYear,
+        yearCols: v.yearCols,
         sortCol: v.sortCol,
         sortDir: v.sortDir,
         scrollTop: v.scrollTop,
@@ -164,6 +165,7 @@ function loadFilterCacheFromSession(sheetId: number): FilterState | undefined {
       condText: item.condText || '',
       condMode: item.condMode || 'contains',
       showYear: Boolean(item.showYear),
+      yearCols: item.yearCols && typeof item.yearCols === 'object' ? item.yearCols : {},
       sortCol: item.sortCol || null,
       sortDir: item.sortDir === 'desc' ? 'desc' : 'asc',
       scrollTop: Number(item.scrollTop) || 0,
@@ -178,8 +180,10 @@ function saveUndoRedoToSession(sheetId: number, undo: UndoItem[], redo: UndoItem
   redoCache.set(sheetId, redo)
   setTimeout(() => {
     try {
-      sessionStorage.setItem(`undo_${sheetId}`, JSON.stringify(undo))
-      sessionStorage.setItem(`redo_${sheetId}`, JSON.stringify(redo))
+      // 有历史 ID 的操作直接引用服务端差异，不再把整表快照写入 sessionStorage
+      const compact = (items: UndoItem[]) => items.map(item => item.historyId ? { rows: [], historyId: item.historyId } : item)
+      sessionStorage.setItem(`undo_${sheetId}`, JSON.stringify(compact(undo)))
+      sessionStorage.setItem(`redo_${sheetId}`, JSON.stringify(compact(redo)))
     } catch {}
   }, 0)
 }
@@ -205,6 +209,7 @@ function viewSignature(v: {
   condText: string
   condMode: string
   showYear: boolean
+  yearCols: Record<string, boolean>
   sortCol: string | null
   sortDir: string
 }) {
@@ -217,6 +222,7 @@ function viewSignature(v: {
     ct: v.condText,
     cm: v.condMode,
     sy: v.showYear,
+    yc: Object.keys(v.yearCols).sort().map(k => [k, v.yearCols[k]]),
     sc: v.sortCol,
     sd: v.sortDir,
   })
@@ -236,6 +242,7 @@ function payloadSignature(p: any) {
     condText: String(p?.condText || ''),
     condMode: p?.condMode || 'contains',
     showYear: Boolean(p?.showYear),
+    yearCols: p?.yearCols && typeof p.yearCols === 'object' ? p.yearCols : {},
     sortCol: p?.sortCol || null,
     sortDir: p?.sortDir === 'desc' ? 'desc' : 'asc',
   })
@@ -258,6 +265,7 @@ export function SheetTable({
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState(initialFilter?.query || '')
   const [showYear, setShowYear] = useState(initialFilter?.showYear || false)
+  const [yearCols, setYearCols] = useState<Record<string, boolean>>(initialFilter?.yearCols || {})
   const [filters, setFilters] = useState<Record<string, Set<string>>>(initialFilter?.filters || {})
   const [colorBg, setColorBg] = useState<Set<string>>(initialFilter?.colorBg || new Set())
   const [colorFont, setColorFont] = useState<Set<string>>(initialFilter?.colorFont || new Set())
@@ -290,11 +298,13 @@ export function SheetTable({
   const appliedViewRef = useRef(0)
   const skipSigRef = useRef('')
   const lastBroadcastSigRef = useRef('')
-  const lastLocalWriteRef = useRef(0)
   const remoteApplyingRef = useRef(false)
   const editingRef = useRef(false)
   const savingRef = useRef(0)
   const scrollRestoredRef = useRef(false)
+  const historyOpenRef = useRef(false)
+  const historyVersionRef = useRef(0)
+  const undoingRef = useRef(false)
 
   const boxRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -326,6 +336,7 @@ export function SheetTable({
     setCondText(f?.condText || '')
     setCondMode(f?.condMode || 'contains')
     setShowYear(f?.showYear || false)
+    setYearCols(f?.yearCols || {})
     setSortCol(f?.sortCol || null)
     setSortDir(f?.sortDir || 'asc')
     setScrollTop(f?.scrollTop || 0)
@@ -350,11 +361,11 @@ export function SheetTable({
     const timer = setTimeout(() => {
       saveFilterCache(sheetId, {
         query, filters, colorBg, colorFont, colorCol, condText, condMode,
-        showYear, sortCol, sortDir, scrollTop,
+        showYear, yearCols, sortCol, sortDir, scrollTop,
       })
     }, 300)
     return () => clearTimeout(timer)
-  }, [sheetId, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir, scrollTop])
+  }, [sheetId, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir, scrollTop])
 
   useEffect(() => {
     if (scrollRestoredRef.current) return
@@ -395,14 +406,16 @@ export function SheetTable({
       }
     }
     if (!silent) setLoading(true)
+    // 切换工作表时保留缓存内容，完整数据到齐后只替换一次，避免先显示部分行再闪动
+    const showProgress = !silent && rowsRef.current.length === 0
     try {
-      const first = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=800`, { cache: 'no-store' })
-        .then(r => r.json())
+      const first: any = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=800`, { cache: 'no-store' })
+        .then(r => r.ok ? r.json() : {})
         .catch(() => ({}))
       const firstList: Row[] = Array.isArray(first?.rows) ? first.rows : []
       const total = Number(first?.total ?? firstList.length)
       let all = firstList
-      if (firstList.length) {
+      if (showProgress && firstList.length) {
         setRows(firstList)
         rowsCache.set(sheetId, firstList)
         rowsRef.current = firstList
@@ -418,6 +431,8 @@ export function SheetTable({
             .catch(() => ({ rows: [] })),
         ))
         for (const page of pages) all = all.concat(Array.isArray(page?.rows) ? page.rows : [])
+      }
+      if (!showProgress || total > firstList.length || !firstList.length) {
         setRows(all)
         rowsCache.set(sheetId, all)
         rowsRef.current = all
@@ -431,14 +446,12 @@ export function SheetTable({
     const cached = rowsCache.get(sheetId)
     if (cached) {
       setRows(cached)
-      // 先用缓存秒开，再在后台静默刷新一次，保证看到的是最新数据
-      if (!revalidatedSheets.has(sheetId)) {
-        revalidatedSheets.add(sheetId)
-        loadAll(true, true)
-      }
+      rowsRef.current = cached
+      // 每次切回都在后台校验最新数据，但不清空当前表格
+      void loadAll(true, true)
       return
     }
-    loadAll(false)
+    void loadAll(false)
   }, [sheetId])
 
   useEffect(() => {
@@ -451,7 +464,6 @@ export function SheetTable({
   }, [])
 
   function updateRows(next: Row[]) {
-    if (!remoteApplyingRef.current) lastLocalWriteRef.current = Date.now()
     setRows(next)
     rowsCache.set(sheetId, next)
     rowsRef.current = next
@@ -467,6 +479,7 @@ export function SheetTable({
       condText,
       condMode,
       showYear,
+      yearCols,
       sortCol,
       sortDir,
     }
@@ -487,6 +500,7 @@ export function SheetTable({
     setCondText(String(p?.condText || ''))
     setCondMode(p?.condMode || 'contains')
     setShowYear(Boolean(p?.showYear))
+    setYearCols(p?.yearCols && typeof p.yearCols === 'object' ? p.yearCols : {})
     setSortCol(p?.sortCol || null)
     setSortDir(p?.sortDir === 'desc' ? 'desc' : 'asc')
     setTimeout(() => { remoteApplyingRef.current = false }, 0)
@@ -495,6 +509,10 @@ export function SheetTable({
   useEffect(() => {
     editingRef.current = Boolean(editingCell || editingCol)
   }, [editingCell, editingCol])
+
+  useEffect(() => {
+    historyOpenRef.current = historyOpen
+  }, [historyOpen])
 
   function applyChangedRows(changed: any[]) {
     if (!changed.length) return
@@ -517,7 +535,6 @@ export function SheetTable({
     let timer: ReturnType<typeof setTimeout> | null = null
     let lastVersion = ''
     let lastSince = ''
-    let lastSyncAt = 0
 
     async function ping() {
       try {
@@ -539,28 +556,35 @@ export function SheetTable({
             applyRemoteView(state.payload)
           }
 
+          const historyVersion = Number(data?.historyVersion || 0)
+          if (historyVersion > historyVersionRef.current) {
+            historyVersionRef.current = historyVersion
+            if (historyOpenRef.current) void openHistory(false)
+          }
+
           const versionKey = String(data?.dataVersion || '')
-          const now = Date.now()
-          const canSync = lastVersion && versionKey !== lastVersion && !editingRef.current &&
-            savingRef.current === 0 && now - lastLocalWriteRef.current > 3000 && now - lastSyncAt > 2000
-          if (canSync) {
-            lastSyncAt = now
-            const changed = Array.isArray(data?.changes) ? data.changes : []
-            const realCount = rowsRef.current.filter(row => !row._blank && row.id > 0).length
-            if (changed.length && Number(data?.rowCount) === realCount) {
-              applyChangedRows(changed)
-            } else {
-              await loadAll(true, true)
+          if (!lastVersion) {
+            lastVersion = versionKey
+            lastSince = versionKey.split('|')[0] || ''
+          } else if (versionKey !== lastVersion) {
+            // 正在输入或保存时保留游标，下一次继续取同一批变更，不再直接跳过
+            if (!editingRef.current && savingRef.current === 0 && !undoingRef.current) {
+              const changed = Array.isArray(data?.changes) ? data.changes : []
+              if (changed.length) applyChangedRows(changed)
+              const realCount = rowsRef.current.filter(row => !row._blank && row.id > 0).length
+              if (!changed.length || Number(data?.rowCount) !== realCount) {
+                await loadAll(true, true)
+              }
+              lastVersion = versionKey
+              lastSince = versionKey.split('|')[0] || ''
             }
           }
-          lastVersion = versionKey
-          lastSince = versionKey.split('|')[0] || ''
         }
       } catch {}
       if (!cancelled) timer = setTimeout(ping, 3000)
     }
 
-    ping()
+    void ping()
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)
@@ -572,7 +596,7 @@ export function SheetTable({
   useEffect(() => {
     if (!me) return
     const sig = viewSignature({
-      query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir,
+      query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir,
     })
     if (sig === skipSigRef.current) return
     if (!lastBroadcastSigRef.current) { lastBroadcastSigRef.current = sig; return }
@@ -586,23 +610,28 @@ export function SheetTable({
       }).catch(() => {})
     }, 400)
     return () => clearTimeout(handle)
-  }, [sheetId, me?.id, me?.role, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, sortCol, sortDir])
+  }, [sheetId, me?.id, me?.role, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir])
 
   function pushUndoSnapshot(snapshot: Row[]) {
-    undoStackRef.current.push({ rows: snapshot })
+    const item: UndoItem = { rows: snapshot }
+    undoStackRef.current.push(item)
     if (undoStackRef.current.length > 50) undoStackRef.current.shift()
     redoStackRef.current = []
-    saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
+    undoCache.set(sheetId, undoStackRef.current)
+    redoCache.set(sheetId, redoStackRef.current)
+    return item
   }
 
-  async function logSheetHistory(reason: string, prev: Row[], next: Row[], onlyIds?: Set<number>) {
+  async function logSheetHistory(reason: string, prev: Row[], next: Row[], onlyIds?: Set<number>, undoItem?: UndoItem) {
+    savingRef.current += 1
     try {
       const prevMap = new Map(prev.map(r => [r.id, r.data]))
       const changes = next
         .filter(r => !r._blank && r.id > 0 && (!onlyIds || onlyIds.has(r.id)))
-        .map(r => ({ id: r.id, prevData: prevMap.get(r.id) ?? null, nextData: r.data }))
-      if (!changes.length) return
-      await fetch('/api/history', {
+        .map(r => ({ id: r.id, rowIndex: r.rowIndex, prevData: prevMap.get(r.id) ?? null, nextData: r.data }))
+        .filter(c => JSON.stringify(c.prevData) !== JSON.stringify(c.nextData))
+      if (!changes.length) return null
+      const res = await fetch('/api/history', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -612,71 +641,169 @@ export function SheetTable({
           snapshot: { changes },
         }),
       })
-    } catch {}
+      const data: any = await res.json().catch(() => ({}))
+      const historyId = res.ok ? Number(data?.id) : 0
+      if (undoItem && historyId) {
+        undoItem.historyId = historyId
+        undoItem.rows = []
+        saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
+      }
+      return historyId || null
+    } catch { return null }
+    finally { savingRef.current = Math.max(0, savingRef.current - 1) }
+  }
+
+  function applySnapshot(snapshot: Row[]) {
+    const target = new Map(snapshot.map(row => [row.id, row]))
+    updateRows(rowsRef.current.map(row => {
+      const before = target.get(row.id)
+      return before ? { ...row, data: before.data, rowIndex: before.rowIndex } : row
+    }))
   }
 
   async function persistRowsSnapshot(snapshot: Row[]) {
+    const current = new Map(rowsRef.current.map(row => [row.id, row.data]))
     const payload = snapshot
-      .filter(r => !r._blank && r.id > 0)
+      .filter(r => !r._blank && r.id > 0 && JSON.stringify(current.get(r.id)) !== JSON.stringify(r.data))
       .map(r => ({ id: r.id, data: r.data }))
     savingRef.current += 1
     try {
       for (const batch of chunk(payload, 500)) {
-        await fetch('/api/rows/batch', {
+        const res = await fetch('/api/rows/batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sheetId, rows: batch, reason: 'undo-redo' }),
         })
+        if (!res.ok) throw new Error('撤销保存失败')
       }
     } finally {
       savingRef.current = Math.max(0, savingRef.current - 1)
     }
   }
 
+  function applyHistoryResult(result: any) {
+    if (result.replaceAll && Array.isArray(result.rows)) {
+      updateRows(result.rows)
+      return
+    }
+    const restored = new Map<number, Row>()
+    if (Array.isArray(result.rows)) result.rows.forEach((row: Row) => restored.set(row.id, row))
+    if (result.row) restored.set(result.row.id, result.row)
+    const deletedIds = new Set<number>(Array.isArray(result.deletedIds) ? result.deletedIds.map(Number) : [])
+    const existing = new Set(rowsRef.current.map(row => row.id))
+    const next = rowsRef.current
+      .filter(row => !deletedIds.has(row.id))
+      .map(row => restored.get(row.id) || row)
+    restored.forEach((row, id) => { if (!existing.has(id)) next.push(row) })
+    updateRows(next)
+  }
+
+  async function runHistoryUndo(item: UndoItem, direction: 'prev' | 'next') {
+    const res = await fetch('/api/history/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tableName: 'ExcelSheet', recordId: sheetId, historyId: item.historyId, direction }),
+    })
+    const result: any = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(result?.error || `请求失败（${res.status}）`)
+    applyHistoryResult(result)
+  }
+
   async function saveCell(row: Row, key: string, value: any) {
     if (readOnly) return
     const prevSnapshot = rowsRef.current
     const next = { ...row, data: { ...row.data, [key]: value } }
-    pushUndoSnapshot(prevSnapshot)
-    const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
-    updateRows(nextRows)
-    await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]))
-    if (row._blank) {
-      if (value === '' || value == null) return
-      await fetch('/api/rows', {
-        method: 'POST',
+    savingRef.current += 1
+    try {
+      if (row._blank) {
+        if (value === '' || value == null) return
+        const res = await fetch('/api/rows', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, data: next.data }),
+        })
+        const data: any = await res.json().catch(() => ({}))
+        if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
+        const nextRows = [...rowsRef.current, data.row]
+        updateRows(nextRows)
+        const undoItem = pushUndoSnapshot(prevSnapshot)
+        await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([data.row.id]), undoItem)
+        setSelectedRow(data.row.id)
+        setSelectedCol(key)
+        return
+      }
+
+      const undoItem = pushUndoSnapshot(prevSnapshot)
+      const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
+      updateRows(nextRows)
+      await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]), undoItem)
+      const res = await fetch(`/api/rows/${row.id}`, {
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, data: next.data }),
-      }).then(r => r.json()).then(d => {
-        if (d.row) updateRows([...rowsRef.current, d.row])
-      }).catch(() => {})
-      return
+        body: JSON.stringify({ data: next.data, version: row.version }),
+      })
+      const data: any = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data?.error === '冲突' ? '该行刚被其他人修改，请刷新后再试' : data?.error || '保存失败')
+      if (data.row) updateRows(rowsRef.current.map(r => r.id === data.row.id ? { ...r, data: data.row.data, version: data.row.version } : r))
+    } catch (e: any) {
+      alert(e?.message || '保存失败，请重试')
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
-    await fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: next.data, version: row.version }),
-    }).then(r => r.json()).then(d => {
-      if (d.row) updateRows(rowsRef.current.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
-    }).catch(() => {})
   }
 
   async function undo() {
-    const item = undoStackRef.current.pop()
+    if (undoingRef.current) return
+    if (savingRef.current > 0) return alert('正在保存当前操作，请稍后重试')
+    const item = undoStackRef.current[undoStackRef.current.length - 1]
     if (!item) return alert('没有可撤销的操作')
-    redoStackRef.current.push({ rows: rowsRef.current })
-    saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
-    updateRows(item.rows)
-    await persistRowsSnapshot(item.rows)
+    undoingRef.current = true
+    savingRef.current += 1
+    const beforeOperation = rowsRef.current
+    try {
+      if (item.historyId) {
+        await runHistoryUndo(item, 'prev')
+      } else {
+        const pending = persistRowsSnapshot(item.rows)
+        applySnapshot(item.rows)
+        await pending
+      }
+      undoStackRef.current.pop()
+      redoStackRef.current.push(item.historyId ? item : { rows: beforeOperation })
+      saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
+    } catch (e: any) {
+      alert('撤销失败：' + (e?.message || '请重试'))
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+      undoingRef.current = false
+    }
   }
 
   async function redo() {
-    const item = redoStackRef.current.pop()
+    if (undoingRef.current) return
+    if (savingRef.current > 0) return alert('正在保存当前操作，请稍后重试')
+    const item = redoStackRef.current[redoStackRef.current.length - 1]
     if (!item) return alert('没有可恢复的操作')
-    undoStackRef.current.push({ rows: rowsRef.current })
-    saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
-    updateRows(item.rows)
-    await persistRowsSnapshot(item.rows)
+    undoingRef.current = true
+    savingRef.current += 1
+    const beforeOperation = rowsRef.current
+    try {
+      if (item.historyId) {
+        await runHistoryUndo(item, 'next')
+      } else {
+        const pending = persistRowsSnapshot(item.rows)
+        applySnapshot(item.rows)
+        await pending
+      }
+      redoStackRef.current.pop()
+      undoStackRef.current.push(item.historyId ? item : { rows: beforeOperation })
+      saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
+    } catch (e: any) {
+      alert('恢复失败：' + (e?.message || '请重试'))
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+      undoingRef.current = false
+    }
   }
 
   function rowStatusOf(row: Row): string {
@@ -710,7 +837,8 @@ export function SheetTable({
   }
 
   function displayValue(key: string, v: any) {
-    if (!showYear && typeof v === 'string' && /^\d{4}\/\d{2}\/\d{2}/.test(v)) return v.slice(5)
+    const showColumnYear = yearCols[key] ?? showYear
+    if (!showColumnYear && typeof v === 'string' && /^\d{4}[\/\-]\d{2}[\/\-]\d{2}/.test(v)) return v.slice(5)
     return v ?? ''
   }
 
@@ -736,7 +864,7 @@ export function SheetTable({
         if (set.size === 0) continue
         const col = cols.find(c => c.key === k)
         const val = String(r.data[k] ?? '').trim()
-        const isDate = col && /日期|时间|出生|下款|结束|收款/.test(col.label)
+        const isDate = col && /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
         if (isDate) {
           if (!set.has(normDateStr(val))) return false
         } else {
@@ -772,7 +900,7 @@ export function SheetTable({
     })
     if (sortCol) {
       const col = cols.find(c => c.key === sortCol)
-      const isDate = col && /日期|时间|出生|下款|结束|收款/.test(col.label)
+      const isDate = col && /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
       const dir = sortDir === 'desc' ? -1 : 1
       list = [...list].sort((a, b) => {
         const av = a.data[sortCol]
@@ -850,14 +978,27 @@ export function SheetTable({
   async function clearAllRows() {
     if (readOnly) return
     if (!confirm('清除所有数据行内容？表头保留')) return
-    await fetch('/api/rows/clear', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sheetId }),
-    })
-    rowsCache.delete(sheetId)
-    setAllSelected(false)
-    await loadAll(true)
+    const prev = rowsRef.current
+    savingRef.current += 1
+    try {
+      const res = await fetch('/api/rows/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId }),
+      })
+      const result: any = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(result?.error || '清除失败')
+      const undoItem = pushUndoSnapshot(prev)
+      undoItem.historyId = Number(result.historyId) || undefined
+      if (undoItem.historyId) undoItem.rows = []
+      updateRows([])
+      setAllSelected(false)
+      saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
+    } catch (e: any) {
+      alert(e?.message || '清除失败')
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+    }
   }
 
   async function deleteSelectedRows() {
@@ -879,16 +1020,25 @@ export function SheetTable({
     if (!targetIds.size) return alert('请选择已保存的行')
     if (!confirm(`确定删除选中的 ${targetIds.size} 行？`)) return
     const prev = rowsRef.current
-    pushUndoSnapshot(prev)
+    const undoItem = pushUndoSnapshot(prev)
     const next = prev.map(r => targetIds.has(r.id) ? { ...r, data: { ...r.data, __deleted: true } } : r)
     updateRows(next)
-    await logSheetHistory('delete-rows', prev, next, targetIds)
-    for (const batch of chunk(Array.from(targetIds), 100)) {
-      await fetch('/api/rows/clear', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rowIds: batch }),
-      })
+    await logSheetHistory('delete-rows', prev, next, targetIds, undoItem)
+    const updates = next.filter(row => targetIds.has(row.id)).map(row => ({ id: row.id, data: row.data }))
+    savingRef.current += 1
+    try {
+      for (const batch of chunk(updates, 100)) {
+        const res = await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'delete-rows' }),
+        })
+        if (!res.ok) throw new Error('删除保存失败')
+      }
+    } catch (e: any) {
+      alert(e?.message || '删除保存失败')
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
     setSelectedRow(null)
     setSelectedRows(new Set())
@@ -903,7 +1053,7 @@ export function SheetTable({
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
     const c2 = Math.max(rangeSel.colA, rangeSel.colB)
     const prev = rowsRef.current
-    pushUndoSnapshot(prev)
+    const undoItem = pushUndoSnapshot(prev)
     const targetIds = new Set<number>()
     for (let ri = r1; ri <= r2; ri++) {
       const r = allRows[ri]
@@ -921,13 +1071,18 @@ export function SheetTable({
       return { ...r, data }
     })
     updateRows(nextRows)
-    await logSheetHistory('clear-cells', prev, nextRows, targetIds)
-    for (const batch of chunk(updates, 100)) {
-      await fetch('/api/rows/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, rows: batch, reason: 'clear-cells' }),
-      })
+    await logSheetHistory('clear-cells', prev, nextRows, targetIds, undoItem)
+    savingRef.current += 1
+    try {
+      for (const batch of chunk(updates, 100)) {
+        await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'clear-cells' }),
+        })
+      }
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
   }
 
@@ -989,39 +1144,55 @@ export function SheetTable({
     const nStr = prompt('新增行数', '1')
     if (!nStr) return
     const n = Math.max(1, Math.min(1000, Number(nStr) || 1))
+    const prev = rowsRef.current
     const created: Row[] = []
-    for (let i = 0; i < n; i++) {
-      const empty: Record<string, any> = {}
-      cols.forEach(c => { empty[c.key] = '' })
-      const res = await fetch('/api/rows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, data: empty }),
-      })
-      if (res.ok) {
-        const { row } = await res.json()
-        created.push(row)
+    savingRef.current += 1
+    try {
+      for (let i = 0; i < n; i++) {
+        const empty: Record<string, any> = {}
+        cols.forEach(c => { empty[c.key] = '' })
+        const res = await fetch('/api/rows', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, data: empty }),
+        })
+        if (res.ok) {
+          const { row } = await res.json()
+          created.push(row)
+        }
       }
+      if (created.length) {
+        const nextRows = [...rowsRef.current, ...created]
+        updateRows(nextRows)
+        const undoItem = pushUndoSnapshot(prev)
+        await logSheetHistory('add-rows', prev, nextRows, new Set(created.map(row => row.id)), undoItem)
+      }
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
     }
-    if (created.length) updateRows([...rowsRef.current, ...created])
   }
 
   async function clearRow(row: Row) {
     if (readOnly || row._blank) return
     const prev = rowsRef.current
-    pushUndoSnapshot(prev)
+    const undoItem = pushUndoSnapshot(prev)
     const empty: Record<string, any> = {}
     cols.forEach(c => { empty[c.key] = '' })
     const nextRows = prev.map(r => r.id === row.id ? { ...r, data: empty } : r)
     updateRows(nextRows)
-    await logSheetHistory('clear-row', prev, nextRows, new Set([row.id]))
-    await fetch(`/api/rows/${row.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: empty, version: row.version }),
-    }).then(r => r.json()).then(d => {
-      if (d.row) updateRows(rowsRef.current.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
-    }).catch(() => {})
+    savingRef.current += 1
+    try {
+      await logSheetHistory('clear-row', prev, nextRows, new Set([row.id]), undoItem)
+      await fetch(`/api/rows/${row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: empty, version: row.version }),
+      }).then(r => r.json()).then(d => {
+        if (d.row) updateRows(rowsRef.current.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
+      }).catch(() => {})
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+    }
   }
 
   async function applyColor(type: 'font' | 'bg', color: string) {
@@ -1039,7 +1210,7 @@ export function SheetTable({
     if (selectedRow != null) targetIds.add(selectedRow)
     if (!targetIds.size) return
     const prev = rowsRef.current
-    pushUndoSnapshot(prev)
+    const undoItem = pushUndoSnapshot(prev)
     const targetCols = rangeSel
       ? cols.slice(Math.min(rangeSel.colA, rangeSel.colB), Math.max(rangeSel.colA, rangeSel.colB) + 1).map(c => c.key)
       : (selectedCol ? [selectedCol] : cols.map(c => c.key))
@@ -1055,7 +1226,7 @@ export function SheetTable({
       return { ...r, data }
     })
     updateRows(nextRows)
-    await logSheetHistory('apply-color', prev, nextRows, targetIds)
+    await logSheetHistory('apply-color', prev, nextRows, targetIds, undoItem)
     savingRef.current += 1
     try {
       for (const batch of chunk(updates, 100)) {
@@ -1082,7 +1253,7 @@ export function SheetTable({
     if (!selectedRows.length || !anchorCol) return
 
     const prev = rowsRef.current
-    pushUndoSnapshot(prev)
+    const undoItem = pushUndoSnapshot(prev)
     const nextRows: Row[] = [...prev]
     const existingIds = new Set(prev.map(row => row.id))
     let nextRowIndex = prev.reduce((max, row) => Math.max(max, row.rowIndex), 0) + 1
@@ -1128,7 +1299,6 @@ export function SheetTable({
     updateRows(nextRows)
 
     const affected = new Set(updates.filter(update => update.row.id > 0).map(update => update.row.id))
-    void logSheetHistory('merge-cells', prev, nextRows, affected)
     const payload = updates.map(update => ({
       id: update.row.id > 0 ? update.row.id : null,
       data: update.nextData,
@@ -1153,8 +1323,13 @@ export function SheetTable({
         batch.forEach((item, index) => {
           if (item.tempId !== undefined && savedRows[index]) replacements.set(item.tempId, savedRows[index])
         })
-        if (replacements.size) updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
+        if (replacements.size) {
+          replacements.forEach(row => affected.add(row.id))
+          updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
+        }
       }
+      // 等空白行取得真实 ID 后再记历史，空选区也可以正常撤销和恢复合并
+      await logSheetHistory('merge-cells', prev, rowsRef.current, affected, undoItem)
     } catch (e: any) {
       updateRows(prev)
       alert(e?.message || '合并保存失败，请重试')
@@ -1209,7 +1384,7 @@ export function SheetTable({
     if (!removeKeys.size) return alert('当前选区没有可取消的合并')
 
     const prev = rowsRef.current
-    pushUndoSnapshot(prev)
+    const undoItem = pushUndoSnapshot(prev)
     const updates: Array<{ id: number; data: Record<string, any> }> = []
     const nextRows = prev.map(row => {
       const merge: any = row.data?.__merge
@@ -1224,7 +1399,7 @@ export function SheetTable({
 
     updateRows(nextRows)
     const affected = new Set(updates.map(update => update.id))
-    void logSheetHistory('unmerge-cells', prev, nextRows, affected)
+    void logSheetHistory('unmerge-cells', prev, nextRows, affected, undoItem)
 
     if (!updates.length) return
     savingRef.current += 1
@@ -1247,40 +1422,43 @@ export function SheetTable({
     }
   }
 
-  async function openHistory() {
+  async function openHistory(showPanel = true) {
     const since = Date.now() - 1000 * 60 * 60 * 24 * 180
-    const res = await fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=500`)
+    const res = await fetch(`/api/history?table=ExcelSheet&recordId=${sheetId}&limit=500`, { cache: 'no-store' })
     const data = res.ok ? await res.json().catch(() => ({})) : {}
     let list = Array.isArray(data.list) ? data.list : []
     list = list.filter((h: any) => new Date(h.changedAt).getTime() >= since)
-    list.sort((a: any, b: any) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())
+    list.sort((a: any, b: any) => new Date(b.changedAt).getTime() - new Date(a.changedAt).getTime())
+    if (list[0]?.id) historyVersionRef.current = Math.max(historyVersionRef.current, Number(list[0].id))
     setHistory(list)
-    setHistoryOpen(true)
+    if (showPanel) setHistoryOpen(true)
   }
 
   async function restoreHistory(rowId: number, historyId: number, tableName = 'ExcelSheet') {
     if (readOnly || !confirm('确定恢复到这条历史？')) return
-    const res = await fetch('/api/history/restore', {
+    const prev = rowsRef.current
+    savingRef.current += 1
+    try {
+      const res = await fetch('/api/history/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tableName, recordId: rowId, historyId }),
     })
     const result: any = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      alert('恢复失败：' + (result?.error || `请求失败（${res.status}）`))
-      return
-    }
-    if (result.replaceAll && Array.isArray(result.rows)) {
-      updateRows(result.rows)
-    } else if (Array.isArray(result.rows)) {
-      const restored = new Map<number, Row>()
-      result.rows.forEach((row: Row) => restored.set(row.id, row))
-      updateRows(rowsRef.current.map(row => restored.get(row.id) || row))
-    } else if (result.row) {
-      updateRows(rowsRef.current.map(row => row.id === result.row.id ? result.row : row))
-    }
+    if (!res.ok) throw new Error(result?.error || `请求失败（${res.status}）`)
+    const undoItem = pushUndoSnapshot(prev)
+    undoItem.historyId = Number(result.historyId) || (result.replaceAll ? historyId : undefined)
+    if (undoItem.historyId) undoItem.rows = []
+    applyHistoryResult(result)
+    saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
     setHistoryOpen(false)
+    } catch (e: any) {
+      alert('恢复失败：' + (e?.message || '请重试'))
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+    }
   }
+
 
   function startResize(key: string, e: React.MouseEvent) {
     e.preventDefault()
@@ -1311,7 +1489,7 @@ export function SheetTable({
     !searchFilter || v.includes(searchFilter)
   )
   const allFilterValues = openCol ? columnValues[openCol] || [] : []
-  const isDateCol = (c: Col) => /日期|时间|出生|下款|结束|收款/.test(c.label)
+  const isDateCol = (c: Col) => /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(c.label)
 
   const dateGroups = useMemo(() => {
     if (!openCol) return {}
@@ -1345,6 +1523,21 @@ export function SheetTable({
       else next.add(key)
       return next
     })
+  }
+
+  function handleQueryChange(value: string) {
+    setQuery(value)
+    if (!value.trim()) return
+    // 全局查找针对全部数据，输入时自动取消可能遮挡结果的筛选
+    setFilters({})
+    setColorBg(new Set())
+    setColorFont(new Set())
+    setColorCol(null)
+    setCondText('')
+    setSearchFilter('')
+    setSortCol(null)
+    setSortDir('asc')
+    setOpenCol(null)
   }
 
   function clearAllFilters() {
@@ -1477,7 +1670,7 @@ export function SheetTable({
     }
 
     const prev = rowsRef.current
-    pushUndoSnapshot(prev)
+    const undoItem = pushUndoSnapshot(prev)
 
     const existingRows = [...prev]
     const rowPositions = new Map(prev.map((row, index) => [row.id, index]))
@@ -1509,7 +1702,6 @@ export function SheetTable({
     updateRows(existingRows)
     const affected = new Set<number>()
     for (const p of payload) if (p.id) affected.add(p.id)
-    void logSheetHistory('paste', prev, existingRows, affected)
 
     const queue = chunk(payload, 100).map(batch => async () => {
       const res = await fetch('/api/rows/batch', {
@@ -1528,6 +1720,7 @@ export function SheetTable({
         if (item.tempId !== undefined && savedRows[index]) replacements.set(item.tempId, savedRows[index])
       })
       if (replacements.size) {
+        replacements.forEach(row => affected.add(row.id))
         updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
       }
     })
@@ -1538,7 +1731,7 @@ export function SheetTable({
         const job = queue.shift()
         if (job) await job()
       }
-    })).catch((e: any) => {
+    })).then(() => logSheetHistory('paste', prev, rowsRef.current, affected, undoItem)).catch((e: any) => {
       updateRows(prev)
       alert(e?.message || '粘贴保存失败，请重试')
     }).finally(() => {
@@ -1630,6 +1823,94 @@ export function SheetTable({
   const formulaCol = selectedCol ? cols.find(col => col.key === selectedCol) : null
   const formulaValue = formulaRow && formulaCol ? String(formulaRow.data[formulaCol.key] ?? '') : ''
 
+  const reasonLabels: Record<string, string> = {
+    'edit-cell': '编辑单元格',
+    'add-rows': '新增行',
+    'delete-rows': '删除行',
+    'clear-row': '清除本行',
+    'clear-cells': '清除选区',
+    'clear-all': '清除全表',
+    'apply-color': '修改颜色',
+    'merge-cells': '合并单元格',
+    'unmerge-cells': '取消合并',
+    paste: '粘贴内容',
+    undo: '撤销操作',
+    redo: '恢复操作',
+    restore: '历史恢复',
+  }
+
+  function historyName(change: any) {
+    const nameCol = cols.find(col => /姓名|名字|客户名称|名称/.test(col.label) || /(^|_)name$/i.test(col.key))
+    if (!nameCol) return ''
+    return String(change?.nextData?.[nameCol.key] ?? change?.prevData?.[nameCol.key] ?? '').trim()
+  }
+
+  function historyDiffs(change: any) {
+    const prev = change?.prevData
+    const next = change?.nextData
+    if (prev === null) return ['新增这一行']
+    if (next === null) return ['删除这一行']
+    if (!prev?.__deleted && next?.__deleted) return ['删除这一行']
+    if (prev?.__deleted && !next?.__deleted) return ['恢复这一行']
+    const keys = Array.from(new Set([...Object.keys(prev || {}), ...Object.keys(next || {})]))
+      .filter(key => !key.startsWith('__'))
+      .filter(key => JSON.stringify(prev?.[key]) !== JSON.stringify(next?.[key]))
+    const diffs = keys.slice(0, 4).map(key => {
+      const label = cols.find(col => col.key === key)?.label || key
+      const format = (value: any) => {
+        const text = String(value ?? '').trim() || '（空）'
+        return text.length > 36 ? `${text.slice(0, 36)}…` : text
+      }
+      return `${label}：${format(prev?.[key])} → ${format(next?.[key])}`
+    })
+    if (keys.length > 4) diffs.push(`另有 ${keys.length - 4} 个字段变更`)
+    if (!diffs.length && JSON.stringify(prev?.__styles) !== JSON.stringify(next?.__styles)) diffs.push('单元格颜色/样式已修改')
+    if (!diffs.length && JSON.stringify(prev?.__merge) !== JSON.stringify(next?.__merge)) diffs.push('合并区域已修改')
+    return diffs
+  }
+
+  function renderHistoryEntry(h: any) {
+    const changes = Array.isArray(h.snapshot?.changes) ? h.snapshot.changes : []
+    const names = Array.from(new Set(changes.map(historyName).filter(Boolean))).slice(0, 3)
+    return (
+      <li key={h.id} className="rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-sm">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap text-[13px]">
+              <span className="font-medium text-slate-500">{new Date(h.changedAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+              <span className="font-semibold text-slate-800">{reasonLabels[h.reason] || h.reason || '修改'}</span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">操作人：{h.changedByName || `用户 ${h.changedBy || ''}`}</span>
+              {changes.length > 0 && <span className="text-xs text-slate-400">{changes.length} 行</span>}
+            </div>
+            {names.length > 0 && <div className="mt-1 text-[13px] font-medium text-blue-700">姓名：{names.join('、')}</div>}
+            {changes.slice(0, 3).map((change: any, index: number) => (
+              <div key={`${change.id}-${index}`} className="mt-1 text-xs leading-5 text-slate-600">
+                {historyDiffs(change).map((text, diffIndex) => <div key={diffIndex}>行 {change.id} · {text}</div>)}
+              </div>
+            ))}
+            {changes.length > 3 && <div className="mt-1 text-xs text-slate-400">另有 {changes.length - 3} 行变更，可点击恢复找回</div>}
+            {h.reason === 'clear-all' && <div className="mt-1 text-xs text-slate-600">清除了 {h.snapshot?.clearedRows?.length || 0} 行，可点击恢复找回</div>}
+          </div>
+          {!readOnly && <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="shrink-0 rounded-md border border-blue-200 px-2.5 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50">恢复</button>}
+        </div>
+      </li>
+    )
+  }
+
+  const dayKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  const todayKey = dayKey(new Date())
+  const todayHistory = history.filter(item => dayKey(new Date(item.changedAt)) === todayKey)
+  const pastMonthMap = new Map<string, Map<string, any[]>>()
+  history.filter(item => dayKey(new Date(item.changedAt)) !== todayKey).forEach(item => {
+    const key = dayKey(new Date(item.changedAt))
+    const month = key.slice(0, 7)
+    if (!pastMonthMap.has(month)) pastMonthMap.set(month, new Map())
+    const days = pastMonthMap.get(month)!
+    if (!days.has(key)) days.set(key, [])
+    days.get(key)!.push(item)
+  })
+  const pastMonths = Array.from(pastMonthMap.entries()).sort((a, b) => b[0].localeCompare(a[0]))
+
   return (
     <div ref={rootRef} className="space-y-2 outline-none" onKeyDown={handleKeyDown} tabIndex={-1}>
       {viewers.length > 0 && (
@@ -1650,9 +1931,10 @@ export function SheetTable({
           )}
         </div>
       )}
-      <div className="flex items-start gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2 shadow-sm">
-        <div className="w-36 shrink-0 pt-2">
-          <div className="text-base font-bold text-black truncate">{formulaCol?.label || '单元格内容'}</div>
+      <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-white to-slate-50 px-4 py-3 shadow-sm">
+        <div className="w-36 shrink-0">
+          <div className="text-[14px] font-semibold text-slate-700 truncate">{formulaCol?.label || '单元格内容'}</div>
+          <div className="mt-0.5 text-xs text-slate-400">查看或编辑完整内容</div>
         </div>
         <textarea
           rows={2}
@@ -1671,36 +1953,36 @@ export function SheetTable({
             }
           }}
           placeholder="选择单元格后，可在这里查看完整内容并直接修改"
-          className="flex-1 min-w-0 resize-y rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-base leading-6 font-medium text-black outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100 read-only:bg-slate-50"
+          className="flex-1 min-w-0 resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[14px] leading-6 font-normal text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 read-only:bg-slate-50 read-only:text-slate-500"
           spellCheck={false}
         />
       </div>
-      <div className="toolbar flex items-center gap-2 flex-wrap text-sm">
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="查找…" className="border border-black rounded px-2 py-1" />
-        <label className="flex items-center gap-1">
+      <div className="toolbar flex items-center gap-2 flex-wrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm">
+        <input value={query} onChange={e => handleQueryChange(e.target.value)} placeholder="查找全部内容（自动清除筛选）" className="w-56 rounded-md border border-slate-300 px-3 py-1.5 text-[14px] outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+        <label className="flex items-center gap-1.5 rounded-md bg-slate-50 px-2 py-1.5 text-[14px] text-slate-600" title="设置默认年份显示；日期列可在列菜单中单独覆盖">
           <input type="checkbox" checked={showYear} onChange={e => setShowYear(e.target.checked)} />
-          显示年份
+          默认显示年份
         </label>
-        <button onClick={clearAllFilters} className="border border-black rounded px-2 py-1">清除筛选</button>
-        {!readOnly && <button onClick={addRow} className="border border-black rounded px-2 py-1">+ 新增行</button>}
-        {!readOnly && <button onClick={addColumn} className="border border-black rounded px-2 py-1">+ 插入列</button>}
-        {!readOnly && selectedCol && <button onClick={deleteColumn} className="border border-black rounded px-2 py-1">删除选中列</button>}
+        <button onClick={clearAllFilters} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">清除筛选</button>
+        {!readOnly && <button onClick={addRow} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">+ 新增行</button>}
+        {!readOnly && <button onClick={addColumn} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">+ 插入列</button>}
+        {!readOnly && selectedCol && <button onClick={deleteColumn} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">删除选中列</button>}
         {!readOnly && (
           <>
-            <button onClick={mergeCells} className="border border-black rounded px-2 py-1">合并单元格</button>
-            <button onClick={unmergeCells} className="border border-black rounded px-2 py-1">取消合并</button>
-            <button disabled={selectedRow == null && selectedRows.size === 0} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="border border-black rounded px-2 py-1 disabled:opacity-40">清除本行</button>
-            <button disabled={selectedRow == null && selectedRows.size === 0 && !rangeSel} onClick={deleteSelectedRows} className="border border-black rounded px-2 py-1 disabled:opacity-40">删除选中行</button>
+            <button onClick={mergeCells} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">合并单元格</button>
+            <button onClick={unmergeCells} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">取消合并</button>
+            <button disabled={selectedRow == null && selectedRows.size === 0} onClick={() => { const r = rowsRef.current.find(x => x.id === selectedRow); if (r) clearRow(r) }} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50 disabled:opacity-40">清除本行</button>
+            <button disabled={selectedRow == null && selectedRows.size === 0 && !rangeSel} onClick={deleteSelectedRows} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50 disabled:opacity-40">删除选中行</button>
           </>
         )}
-        <button data-history-btn onClick={openHistory} className="border border-black rounded px-2 py-1">历史</button>
+        <button data-history-btn onClick={() => openHistory()} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">历史</button>
         {!readOnly && (
           <>
-            <button onClick={undo} className="border border-black rounded px-2 py-1" title="撤销">⟲</button>
-            <button onClick={redo} className="border border-black rounded px-2 py-1" title="恢复">⟳</button>
+            <button onClick={undo} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50" title="撤销">⟲</button>
+            <button onClick={redo} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50" title="恢复">⟳</button>
             <ColorPicker label="字体色" onPick={c => applyColor('font', c)} />
             <ColorPicker label="填充色" onPick={c => applyColor('bg', c)} />
-            {allSelected && <button onClick={clearAllRows} className="border border-black rounded px-2 py-1">清除全表内容</button>}
+            {allSelected && <button onClick={clearAllRows} className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[14px] text-slate-700 shadow-sm transition hover:border-blue-400 hover:bg-blue-50">清除全表内容</button>}
           </>
         )}
         {readOnly && <span className="rounded bg-amber-50 px-2 py-1 text-amber-700">只读</span>}
@@ -1716,36 +1998,52 @@ export function SheetTable({
       )}
 
       {historyOpen && (
-        <div className="history-panel border border-black rounded p-3 bg-white">
-          <div className="font-bold mb-2">历史记录（近 6 个月，最多 500 条）</div>
-          <ul className="space-y-1 text-sm max-h-64 overflow-auto">
-            {history.map(h => {
-              const changes = Array.isArray(h.snapshot?.changes) ? h.snapshot.changes : []
+        <div className="history-panel rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-lg">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <div className="text-[15px] font-bold text-slate-800">历史记录</div>
+              <div className="mt-0.5 text-xs text-slate-500">近 6 个月，最多 500 条；今天直接展开，此前按月、日收纳</div>
+            </div>
+            <button onClick={() => setHistoryOpen(false)} className="rounded-md border border-slate-300 bg-white px-3 py-1 text-xs text-slate-600 hover:bg-slate-100">关闭</button>
+          </div>
+          <div className="max-h-[28rem] space-y-3 overflow-auto pr-1 text-sm">
+            {!history.length && <div className="rounded-lg border border-dashed border-slate-300 bg-white py-8 text-center text-slate-400">暂无历史记录</div>}
+            {todayHistory.length > 0 && (
+              <section>
+                <div className="mb-2 flex items-center gap-2 text-[13px] font-bold text-slate-700"><span className="h-2 w-2 rounded-full bg-green-500" />今天</div>
+                <ul className="space-y-2">{todayHistory.map(renderHistoryEntry)}</ul>
+              </section>
+            )}
+            {pastMonths.map(([month, days]) => {
+              const monthKey = `history-month-${month}`
+              const monthOpen = expanded.has(monthKey)
+              const monthCount = Array.from(days.values()).reduce((sum, list) => sum + list.length, 0)
+              const [year, monthNumber] = month.split('-').map(Number)
               return (
-                <li key={h.id} className="flex justify-between gap-2">
-                  <span>
-                    {new Date(h.changedAt).toLocaleString('zh-CN', { hour12: false })} · {h.reason}
-                    {changes.length > 0 && <span className="text-gray-500 ml-2">（{changes.length} 行）</span>}
-                    {changes.slice(0, 2).map((c: any) => (
-                      <span key={c.id} className="text-xs text-gray-400 block">
-                        行 {c.id}：
-                        {Object.keys(c.nextData || {})
-                          .filter(k => !k.startsWith('__'))
-                          .slice(0, 3)
-                          .map(k => {
-                            const label = cols.find(col => col.key === k)?.label || k
-                            return `${label}=${String(c.nextData?.[k] ?? '')}`
-                          })
-                          .join(', ')}
-                      </span>
-                    ))}
-                  </span>
-                  {!readOnly && <button onClick={() => restoreHistory(h.recordId, h.id, h.tableName)} className="text-blue-600 shrink-0">恢复</button>}
-                </li>
+                <section key={month} className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                  <button onClick={() => toggleExpand(monthKey)} className="flex w-full items-center justify-between bg-slate-100 px-3 py-2 text-left text-[13px] font-semibold text-slate-700 hover:bg-slate-200">
+                    <span>{monthOpen ? '▾' : '▸'} {year}年{monthNumber}月</span><span className="text-xs font-normal text-slate-500">{monthCount} 条</span>
+                  </button>
+                  {monthOpen && (
+                    <div className="space-y-2 p-2">
+                      {Array.from(days.entries()).sort((a, b) => b[0].localeCompare(a[0])).map(([day, list]) => {
+                        const dayOpenKey = `history-day-${day}`
+                        const dayOpen = expanded.has(dayOpenKey)
+                        return (
+                          <div key={day} className="rounded-lg border border-slate-100">
+                            <button onClick={() => toggleExpand(dayOpenKey)} className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs font-medium text-slate-600 hover:bg-slate-50">
+                              <span>{dayOpen ? '▾' : '▸'} {Number(day.slice(5, 7))}月{Number(day.slice(8, 10))}日</span><span className="text-slate-400">{list.length} 条</span>
+                            </button>
+                            {dayOpen && <ul className="space-y-2 p-2">{list.map(renderHistoryEntry)}</ul>}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </section>
               )
             })}
-          </ul>
-          <button onClick={() => setHistoryOpen(false)} className="mt-2 text-gray-500">关闭</button>
+          </div>
         </div>
       )}
 
@@ -1835,6 +2133,16 @@ export function SheetTable({
                               <button onClick={() => setTab('color')} className={tab === 'color' ? 'text-blue-600' : ''}>按颜色</button>
                               <button onClick={() => setTab('cond')} className={tab === 'cond' ? 'text-blue-600' : ''}>按条件</button>
                             </div>
+                            {isDateCol(c) && (
+                              <label className="mb-2 flex items-center gap-2 rounded-md bg-blue-50 px-2 py-1.5 text-xs font-medium text-blue-700">
+                                <input
+                                  type="checkbox"
+                                  checked={yearCols[c.key] ?? showYear}
+                                  onChange={e => setYearCols(prev => ({ ...prev, [c.key]: e.target.checked }))}
+                                />
+                                此列显示年份（仅影响本列）
+                              </label>
+                            )}
                             {tab === 'values' && (
                               <div>
                                 <input value={searchFilter} onChange={e => setSearchFilter(e.target.value)} placeholder="搜索所有" className="border border-black rounded text-xs w-full mb-2 px-1 py-0.5" />
@@ -2103,20 +2411,7 @@ export function SheetTable({
                             <select
                               disabled={readOnly}
                               value={String(r.data[c.key] ?? '')}
-                              onChange={e => {
-                                if (r._blank) {
-                                  const data = { ...r.data, [c.key]: e.target.value }
-                                  fetch('/api/rows', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ sheetId, data }),
-                                  }).then(res => res.json()).then(d => {
-                                    if (d.row) { updateRows([...rowsRef.current, d.row]); setSelectedRow(d.row.id); setSelectedCol(c.key) }
-                                  })
-                                } else {
-                                  saveCell(r, c.key, e.target.value)
-                                }
-                              }}
+                              onChange={e => { void saveCell(r, c.key, e.target.value) }}
                               className="w-full bg-transparent outline-none"
                             >
                               <option value="">—</option>

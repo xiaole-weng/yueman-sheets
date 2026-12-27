@@ -135,17 +135,20 @@ export default function FileDetailPage() {
   }))
 
   return (
-    <div className="p-4 space-y-3">
-      <div className="w-full h-12 bg-gradient-to-r from-blue-900 to-blue-700 text-white flex items-center px-4 shadow">
-        <span className="text-sm font-medium">{meName || '用户'}</span>
-        <span className="ml-2 text-xs opacity-80">
+    <div className="p-4 space-y-3 text-[14px]">
+      <div className="w-full min-h-12 rounded-xl border border-blue-800/20 bg-gradient-to-r from-slate-900 via-blue-900 to-blue-700 text-white flex items-center px-5 py-3 shadow-md">
+        <span className="text-[14px] font-semibold tracking-wide">{meName || '用户'}</span>
+        <span className="ml-2 rounded-full bg-white/15 px-2.5 py-0.5 text-[14px] text-blue-50">
           {meRole === 'super_admin' ? '超级管理员' : meRole === 'admin' ? '管理员' : '普通用户'}
         </span>
       </div>
 
-      <div className="flex items-center justify-between">
-        <h1 className="text-lg font-bold">{file.fileName}</h1>
-        <a href={`/api/export/${id}`} className="border rounded px-3 py-1.5 text-sm bg-white">导出 Excel</a>
+      <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="min-w-0">
+          <div className="mb-0.5 text-xs font-medium uppercase tracking-wider text-slate-400">当前工作簿</div>
+          <h1 className="truncate text-[14px] font-semibold text-slate-800">{file.fileName}</h1>
+        </div>
+        <a href={`/api/export/${id}`} className="ml-4 shrink-0 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-[14px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100">导出 Excel</a>
       </div>
 
       {file.parseStatus === 'parsing' && <div className="text-sm text-blue-600">正在解析…</div>}
@@ -158,7 +161,7 @@ export default function FileDetailPage() {
         </div>
       )}
 
-      <div className="flex gap-1 flex-wrap items-center">
+      <div className="flex gap-1.5 flex-wrap items-center rounded-xl border border-slate-200 bg-slate-50 p-2 text-[14px]">
         {sheets.map((s: any) => (
           <button
             key={s.id}

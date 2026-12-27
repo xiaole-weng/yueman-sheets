@@ -25,6 +25,12 @@ function sanitize(input: any) {
   payload.condText = String(input?.condText || '').slice(0, 200)
   payload.condMode = ['contains', 'eq', 'neq', 'gt', 'lt'].includes(input?.condMode) ? input.condMode : 'contains'
   payload.showYear = Boolean(input?.showYear)
+  payload.yearCols = {}
+  if (input?.yearCols && typeof input.yearCols === 'object') {
+    Object.entries(input.yearCols).slice(0, 100).forEach(([key, value]) => {
+      payload.yearCols[String(key).slice(0, 64)] = Boolean(value)
+    })
+  }
   payload.sortCol = input?.sortCol ? String(input.sortCol).slice(0, 64) : null
   payload.sortDir = input?.sortDir === 'desc' ? 'desc' : 'asc'
   return payload

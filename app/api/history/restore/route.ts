@@ -4,11 +4,15 @@ import { requireUser, canEdit } from '@/lib/auth'
 
 export async function POST(req: NextRequest) {
   const user = await requireUser()
-  const { tableName, recordId, historyId } = await req.json()
+  const { tableName, recordId, historyId, direction: requestedDirection } = await req.json()
   if (!tableName || !recordId) return Response.json({ error: '参数缺失' }, { status: 400 })
+  const direction: 'prev' | 'next' = requestedDirection === 'next' ? 'next' : 'prev'
 
   const hist = await prisma.recordHistory.findUnique({ where: { id: Number(historyId) } })
   if (!hist) return Response.json({ error: '历史不存在' }, { status: 404 })
+  if (hist.tableName !== tableName || hist.recordId !== Number(recordId)) {
+    return Response.json({ error: '历史记录与目标不匹配' }, { status: 400 })
+  }
 
   if (tableName === 'ExcelSheet') {
     const sheet = await prisma.excelSheet.findUnique({ where: { id: Number(recordId) }, include: { file: true } })
@@ -26,13 +30,16 @@ export async function POST(req: NextRequest) {
   if (hist.reason === 'clear-all' && Array.isArray(snap?.clearedRows)) {
     const sheetId = Number(hist.recordId)
     await prisma.excelRow.deleteMany({ where: { sheetId } })
-    await prisma.excelRow.createMany({
-      data: snap.clearedRows.map((r: any) => ({
-        sheetId,
-        rowIndex: r.rowIndex ?? 0,
-        data: r.data ?? {},
-      })),
-    })
+    if (direction === 'prev' && snap.clearedRows.length) {
+      await prisma.excelRow.createMany({
+        data: snap.clearedRows.map((r: any) => ({
+          ...(Number.isFinite(Number(r.id)) ? { id: Number(r.id) } : {}),
+          sheetId,
+          rowIndex: r.rowIndex ?? 0,
+          data: r.data ?? {},
+        })),
+      })
+    }
     const rows = await prisma.excelRow.findMany({ where: { sheetId }, orderBy: { rowIndex: 'asc' } })
     return Response.json({ ok: true, restored: rows.length, rows, replaceAll: true })
   }
@@ -40,25 +47,63 @@ export async function POST(req: NextRequest) {
   if (tableName === 'ExcelSheet' && Array.isArray(snap?.changes)) {
     let restored = 0
     let skipped = 0
-    const ids = snap.changes.map((c: any) => Number(c?.id)).filter((n: number) => Number.isFinite(n))
-    const existing = await prisma.excelRow.findMany({ where: { id: { in: ids } }, select: { id: true } })
-    const existSet = new Set(existing.map(r => r.id))
-    const updates: Array<{ id: number; data: any }> = []
+    const sheetId = Number(hist.recordId)
+    const ids = snap.changes.map((c: any) => Number(c?.id)).filter((n: number) => Number.isInteger(n) && n > 0)
+    const existing = await prisma.excelRow.findMany({ where: { id: { in: ids }, sheetId } })
+    const existMap = new Map(existing.map(row => [row.id, row]))
+    const deletedIds: number[] = []
+    const eventChanges: any[] = []
+
     for (const c of snap.changes) {
       const id = Number(c?.id)
-      if (!Number.isFinite(id) || !existSet.has(id)) { skipped++; continue }
-      updates.push({ id, data: c.prevData ?? c.nextData ?? {} })
-    }
-    for (const u of updates) {
+      if (!Number.isInteger(id) || id <= 0) { skipped++; continue }
+      const current = existMap.get(id)
+      const targetData = direction === 'next'
+        ? (c.nextData === undefined ? {} : c.nextData)
+        : (c.prevData === undefined ? (c.nextData ?? {}) : c.prevData)
       try {
-        await prisma.excelRow.update({ where: { id: u.id }, data: { data: u.data, version: { increment: 1 } } })
+        if (current && targetData === null) {
+          await prisma.excelRow.delete({ where: { id } })
+          deletedIds.push(id)
+        } else if (current) {
+          await prisma.excelRow.update({ where: { id }, data: { data: targetData ?? {}, version: { increment: 1 } } })
+        } else if (targetData !== null) {
+          await prisma.excelRow.create({
+            data: { id, sheetId, rowIndex: Number(c.rowIndex) || 0, data: targetData ?? {} },
+          })
+        } else {
+          skipped++
+          continue
+        }
+        eventChanges.push({
+          id,
+          rowIndex: current?.rowIndex ?? c.rowIndex ?? 0,
+          prevData: current?.data ?? null,
+          nextData: targetData,
+        })
         restored++
       } catch { skipped++ }
     }
-    const rows = updates.length
-      ? await prisma.excelRow.findMany({ where: { id: { in: updates.map(update => update.id) } } })
+
+    let newHistoryId: number | null = null
+    if (eventChanges.length) {
+      const created = await prisma.recordHistory.create({
+        data: {
+          tableName: 'ExcelSheet',
+          recordId: sheetId,
+          snapshot: { changes: eventChanges },
+          changedBy: user.id,
+          reason: direction === 'next' ? 'redo' : requestedDirection === 'prev' ? 'undo' : 'restore',
+        },
+      })
+      newHistoryId = created.id
+    }
+    const deleted = new Set(deletedIds)
+    const resultIds = ids.filter(id => !deleted.has(id))
+    const rows = resultIds.length
+      ? await prisma.excelRow.findMany({ where: { id: { in: resultIds }, sheetId } })
       : []
-    return Response.json({ ok: true, restored, skipped, rows })
+    return Response.json({ ok: true, restored, skipped, rows, deletedIds, historyId: newHistoryId })
   }
 
   const modelMap: Record<string, any> = {

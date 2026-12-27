@@ -22,7 +22,14 @@ export async function GET(req: NextRequest) {
       snapshot: true,
     },
   })
-  return Response.json({ list })
+  const userIds = Array.from(new Set(list.map(item => item.changedBy).filter((id): id is number => Number.isFinite(id))))
+  const users = userIds.length
+    ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, username: true } })
+    : []
+  const names = new Map(users.map(item => [item.id, item.username]))
+  return Response.json({
+    list: list.map(item => ({ ...item, changedByName: item.changedBy ? names.get(item.changedBy) || `用户 ${item.changedBy}` : '系统' })),
+  })
 }
 
 export async function POST(req: NextRequest) {
