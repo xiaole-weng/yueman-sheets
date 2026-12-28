@@ -522,10 +522,12 @@ export function SheetTable({
     // 切换工作表时保留缓存内容，完整数据到齐后只替换一次，避免先显示部分行再闪动
     const showProgress = !silent && rowsRef.current.length === 0
     try {
-      const first: any = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=800`, { cache: 'no-store' })
-        .then(r => r.ok ? r.json() : {})
-        .catch(() => ({}))
-      const firstList: Row[] = Array.isArray(first?.rows) ? dedupeRows(first.rows) : []
+      const firstRes = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=800`, { cache: 'no-store' }).catch(() => null)
+      // 拉取失败（网络抖动/机器重启/会话过期）时保留当前数据，绝对不能把表格清空
+      if (!firstRes || !firstRes.ok) return
+      const first: any = await firstRes.json().catch(() => null)
+      if (!first || !Array.isArray(first.rows)) return
+      const firstList: Row[] = dedupeRows(first.rows)
       const total = Number(first?.total ?? firstList.length)
       let all = firstList
       if (showProgress && firstList.length) {
@@ -538,13 +540,24 @@ export function SheetTable({
         for (let offset = all.length; offset < total && offset < 200000; offset += pageSize) offsets.push(offset)
         const pages = await Promise.all(offsets.map(offset =>
           fetch(`/api/rows?sheetId=${sheetId}&offset=${offset}&limit=${pageSize}`, { cache: 'no-store' })
-            .then(r => r.ok ? r.json() : { rows: [] })
-            .catch(() => ({ rows: [] })),
+            .then(async r => (r.ok ? await r.json().catch(() => null) : null))
+            .catch(() => null),
         ))
+        // 任一页失败就放弃本次覆盖，避免只拿到一部分行造成“行变少/闪烁”
+        if (pages.some(page => !page || !Array.isArray(page?.rows))) return
         for (const page of pages) all = all.concat(Array.isArray(page?.rows) ? page.rows : [])
       }
       if (!showProgress || total > firstList.length || !firstList.length) {
-        if (writeSeqRef.current === startWriteSeq) updateRows(all)
+        if (writeSeqRef.current === startWriteSeq) {
+          // 数据没变的行复用原对象，避免每次刷新重建整表造成闪烁
+          const prevMap = new Map(rowsRef.current.map(row => [row.id, row]))
+          const merged = all.map(item => {
+            const old = prevMap.get(item.id)
+            if (old && old.rowIndex === item.rowIndex && JSON.stringify(old.data) === JSON.stringify(item.data)) return old
+            return item
+          })
+          updateRows(merged)
+        }
       }
     } finally {
       if (!silent) setLoading(false)
@@ -955,8 +968,16 @@ export function SheetTable({
           })
           const data: any = await res.json().catch(() => ({}))
           if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
-          const nextRows = [...rowsRef.current, data.row]
+          // 按 rowIndex 插入，保证新行落在原来的位置，不会跳到别处
+          const nextRows = [...rowsRef.current, data.row].sort((a, b) => a.rowIndex - b.rowIndex)
           updateRows(nextRows)
+          // 真实行已在列表里，立刻清掉占位数据，否则虚拟行和真实行会同时显示同一内容再消失（闪烁）
+          setPendingBlank(prev => {
+            if (prev[row.id] === undefined) return prev
+            const copy = { ...prev }
+            delete copy[row.id]
+            return copy
+          })
           setPinnedIds(prev => new Set(prev).add(data.row.id))
           const undoItem = pushUndoSnapshot(prevSnapshot)
           setSelectedRow(data.row.id)
@@ -1246,9 +1267,37 @@ export function SheetTable({
 
   const allRows = [...displayed, ...blankRows]
   const totalH = allRows.length * ROW_H
-  const start = Math.max(0, Math.floor(scrollTop / ROW_H) - 8)
-  const end = Math.min(allRows.length - 1, Math.ceil((scrollTop + viewH) / ROW_H) + 8)
+  // 筛选/删除后行数变少时，原来的 scrollTop 可能已经超出内容高度，会导致整张表渲染为空（看起来“空白了”）
+  const maxScroll = Math.max(0, totalH - viewH)
+  const scrollPos = Math.min(Math.max(0, scrollTop), maxScroll)
+  const start = Math.max(0, Math.min(allRows.length - 1, Math.floor(scrollPos / ROW_H) - 8))
+  const end = Math.max(start, Math.min(allRows.length - 1, Math.ceil((scrollPos + viewH) / ROW_H) + 8))
   const visible = allRows.slice(start, end + 1)
+
+  // 筛选条件变化后回到顶部：否则停留在已被筛掉的行位置时，整屏只剩空白行，看起来像“表格空白了”
+  const filterResetReadyRef = useRef(false)
+  useEffect(() => {
+    if (!filterResetReadyRef.current) { filterResetReadyRef.current = true; return }
+    const el = boxRef.current
+    if (!el) return
+    restoringScrollRef.current = true
+    el.scrollTop = 0
+    setScrollTop(0)
+    requestAnimationFrame(() => { restoringScrollRef.current = false })
+  }, [query, filters, filterQuery, colorBg, colorFont, condText, condMode, sortCol, sortDir])
+
+  // 行数变少（删除/远端同步）后把滚动位置收回到有效范围内，避免滚过内容末尾导致整屏空白
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    const max = Math.max(0, allRows.length * ROW_H - el.clientHeight)
+    if (el.scrollTop > max + 1) {
+      restoringScrollRef.current = true
+      el.scrollTop = max
+      setScrollTop(max)
+      requestAnimationFrame(() => { restoringScrollRef.current = false })
+    }
+  }, [allRows.length, viewH])
 
   const columnColors = useMemo(() => {
     const bgSet = new Set<string>()
