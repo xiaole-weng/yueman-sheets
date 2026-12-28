@@ -397,6 +397,12 @@ export function SheetTable({
   const appliedViewRef = useRef(0)
   const appliedViewSigRef = useRef('')
   const localViewAtRef = useRef(0)
+  // 本地刚改筛选时先挂起远端视图，避免直接把别人的筛选丢掉
+  const pendingViewRef = useRef<{ payload: any; updatedAt: number } | null>(null)
+  // 全量拉取节流，避免行数多（上万行）时反复整表拉取把页面卡死
+  const lastLoadAtRef = useRef(0)
+  // 拼音输入法组合中：此时不能改写受控值，否则首个字母会被吞掉
+  const composingRef = useRef(false)
   const writeSeqRef = useRef(0)
   const skipSigRef = useRef('')
   const lastBroadcastSigRef = useRef('')
@@ -517,6 +523,7 @@ export function SheetTable({
       }
     }
     if (!silent) setLoading(true)
+    lastLoadAtRef.current = Date.now()
     // 记录请求发出时的本地写入序号，返回时若有本地写入则不覆盖，避免刚粘贴/清空的内容被旧数据冲掉
     const startWriteSeq = writeSeqRef.current
     // 切换工作表时保留缓存内容，完整数据到齐后只替换一次，避免先显示部分行再闪动
@@ -639,6 +646,32 @@ export function SheetTable({
     setTimeout(() => { remoteApplyingRef.current = false }, 0)
   }
 
+  // 应用远端筛选/视图：本地刚改过筛选就延后 1.6 秒再应用，既不覆盖自己刚选的，也不会把对方的筛选永久丢掉
+  function applyRemoteViewIfNewer(state: any, allowRetry = true) {
+    const updatedAt = Number(state?.updatedAt || 0)
+    if (!state?.payload || updatedAt <= appliedViewRef.current) return
+    if (Date.now() - localViewAtRef.current < 1500) {
+      pendingViewRef.current = { payload: state.payload, updatedAt }
+      if (allowRetry) {
+        window.setTimeout(() => {
+          const pending = pendingViewRef.current
+          if (!pending) return
+          pendingViewRef.current = null
+          applyRemoteViewIfNewer({ payload: pending.payload, updatedAt: pending.updatedAt }, false)
+        }, 1600)
+      }
+      return
+    }
+    const sig = payloadSignature(state.payload)
+    if (sig === appliedViewSigRef.current) {
+      appliedViewRef.current = updatedAt
+      return
+    }
+    appliedViewRef.current = updatedAt
+    appliedViewSigRef.current = sig
+    applyRemoteView(state.payload)
+  }
+
   useEffect(() => {
     editingRef.current = Boolean(editingCell || editingCol)
     editingCellRef.current = editingCell
@@ -695,18 +728,7 @@ export function SheetTable({
           }
 
           const state = data?.viewState
-          const updatedAt = Number(state?.updatedAt || 0)
-          if (state?.payload && updatedAt > appliedViewRef.current) {
-            appliedViewRef.current = updatedAt
-            // 刚在本地改过筛选时忽略旧视图，避免自己选的颜色/条件被上一版覆盖而闪烁
-            const recentLocal = Date.now() - localViewAtRef.current < 2000
-            // 同一份视图只应用一次，避免每轮轮询重复套用筛选造成闪烁
-            const sig = payloadSignature(state.payload)
-            if (!recentLocal && sig !== appliedViewSigRef.current) {
-              appliedViewSigRef.current = sig
-              applyRemoteView(state.payload)
-            }
-          }
+          if (state?.payload) applyRemoteViewIfNewer(state)
 
           const historyVersion = Number(data?.historyVersion || 0)
           if (historyVersion > historyVersionRef.current) {
@@ -717,7 +739,7 @@ export function SheetTable({
           // 保存状态异常卡住时自动释放，避免实时同步被永久阻塞
           if (savingRef.current > 0) {
             stuckSaving += 1
-            if (stuckSaving > 8) { savingRef.current = 0; stuckSaving = 0 }
+            if (stuckSaving > 1) { savingRef.current = 0; stuckSaving = 0 }
           } else {
             stuckSaving = 0
           }
@@ -727,12 +749,14 @@ export function SheetTable({
             lastVersion = versionKey
             lastSince = versionKey.split('|')[0] || ''
           } else if (versionKey !== lastVersion) {
-            // 正在输入或保存时保留游标，下一次继续取同一批变更
-            if (!editingRef.current && savingRef.current === 0 && !undoingRef.current) {
+            // 正在保存/撤销时保留游标，下一次继续取同一批变更
+            if (savingRef.current === 0 && !undoingRef.current) {
               const changed = Array.isArray(data?.changes) ? data.changes : []
               if (changed.length) applyChangedRows(changed)
               const realCount = rowsRef.current.filter(row => !row._blank).length
-              if (!changed.length || data?.changesTruncated || Number(data?.rowCount) !== realCount) {
+              // 上万行的表连续整表拉取会把页面卡死，这里限制最短 5 秒一次
+              const needFull = !changed.length || data?.changesTruncated || Number(data?.rowCount) !== realCount
+              if (needFull && !editingRef.current && Date.now() - lastLoadAtRef.current > 5000) {
                 await loadAll(true, true)
               }
               lastVersion = versionKey
@@ -796,26 +820,20 @@ export function SheetTable({
       try {
         const payload = JSON.parse(ev.data)
         if (payload?.initial) return
-        if (editingRef.current || savingRef.current > 0 || undoingRef.current) return
+        // 在编辑/拼音组合中不打断输入，其余情况照常同步（正在编辑的那一行由 applyChangedRows 单独跳过）
+        if (composingRef.current || savingRef.current > 0 || undoingRef.current) return
         const changed = Array.isArray(payload?.changes) ? payload.changes : []
         if (changed.length) applyChangedRows(changed)
         const realCount = rowsRef.current.filter(row => !row._blank).length
-        if (payload?.changesTruncated || Number(payload?.rowCount) !== realCount) void loadAll(true, true)
+        const needFull = payload?.changesTruncated || Number(payload?.rowCount) !== realCount
+        if (needFull && !editingRef.current && Date.now() - lastLoadAtRef.current > 5000) void loadAll(true, true)
       } catch {}
     })
 
     source.addEventListener('view', (ev: MessageEvent) => {
       if (closed) return
       try {
-        const state = JSON.parse(ev.data)
-        const updatedAt = Number(state?.updatedAt || 0)
-        if (!state?.payload || updatedAt <= appliedViewRef.current) return
-        appliedViewRef.current = updatedAt
-        if (Date.now() - localViewAtRef.current < 2000) return
-        const sig = payloadSignature(state.payload)
-        if (sig === appliedViewSigRef.current) return
-        appliedViewSigRef.current = sig
-        applyRemoteView(state.payload)
+        applyRemoteViewIfNewer(JSON.parse(ev.data))
       } catch {}
     })
 
@@ -1964,8 +1982,13 @@ export function SheetTable({
 
   function commitCellEdit() {
     if (!editingCell) return
+    // 拼音输入法组合过程中 editValue 可能是旧值，直接取输入框里的真实内容
+    const inputEl = rootRef.current?.querySelector(
+      `input[data-row-id="${editingCell.rowId}"][data-col-key="${editingCell.colKey}"]`,
+    ) as HTMLInputElement | null
+    const finalValue = inputEl ? inputEl.value : editValue
     // 回车后紧接着的 blur 会再次触发提交，这里加锁避免同一单元格重复保存（空格行会重复建行）
-    const cellSig = `${editingCell.rowId}:${editingCell.colKey}:${editValue}`
+    const cellSig = `${editingCell.rowId}:${editingCell.colKey}:${finalValue}`
     if (commitGuardRef.current === cellSig) {
       setEditingCell(null)
       return
@@ -1977,11 +2000,11 @@ export function SheetTable({
     const row = rowsRef.current.find(r => r.id === cell.rowId)
     if (row) {
       const raw = row.data[cell.colKey] ?? ''
-      if (String(raw) !== editValue) saveCell(row, cell.colKey, editValue)
+      if (String(raw) !== finalValue) saveCell(row, cell.colKey, finalValue)
     } else {
       // 空白行：只有输入了内容才创建新行
       const blank = allRows.find(r => r.id === cell.rowId)
-      if (blank && String(editValue ?? '') !== '') saveCell(blank, cell.colKey, editValue)
+      if (blank && String(finalValue ?? '') !== '') saveCell(blank, cell.colKey, finalValue)
     }
   }
 
@@ -2378,6 +2401,9 @@ export function SheetTable({
         return
       }
     }
+
+    // 拼音输入法组合过程（key=Process / keyCode=229）交还给输入法处理，不能拦截，否则首个字母会丢
+    if (e.nativeEvent.isComposing || e.key === 'Process' || (e.nativeEvent as any).keyCode === 229) return
 
     // 选中后直接输入字符即进入编辑（与 WPS 一致），同时保留复制能力
     if (!isInput && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && selectedRow != null && selectedCol && !readOnly) {
@@ -3199,9 +3225,17 @@ export function SheetTable({
                               data-row-id={r.id}
                               data-col-key={c.key}
                               value={editValue}
-                              onChange={e => setEditValue(e.target.value)}
-                              onBlur={commitCellEdit}
+                              // 拼音输入法组合期间不回写 state，否则 React 重渲染会打断组合、吞掉首个字母
+                              onChange={e => { if (!composingRef.current) setEditValue(e.target.value) }}
+                              onCompositionStart={() => { composingRef.current = true }}
+                              onCompositionEnd={e => {
+                                composingRef.current = false
+                                setEditValue((e.target as HTMLInputElement).value)
+                              }}
+                              onBlur={() => { composingRef.current = false; commitCellEdit() }}
                               onKeyDown={e => {
+                                // 组合中的回车是选候选词，不能当成保存
+                                if (e.nativeEvent.isComposing || composingRef.current) return
                                 // 回车保存后把焦点交回表格，方便继续用方向键移动
                                 if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); rootRef.current?.focus() }
                                 if (e.key === 'Escape') { e.preventDefault(); setEditingCell(null); rootRef.current?.focus() }
@@ -3270,7 +3304,14 @@ export function SheetTable({
                       rows={mobileEdit.colKey ? 4 : 2}
                       autoFocus={mobileEdit.colKey === key}
                       value={mobileEdit.drafts[key]}
-                      onChange={e => setMobileEdit(prev => prev ? { ...prev, drafts: { ...prev.drafts, [key]: e.target.value } } : prev)}
+                      // 拼音组合期间不回写 state，避免手机端输入法首字母被吞
+                      onChange={e => { if (composingRef.current) return; const v = e.target.value; setMobileEdit(prev => prev ? { ...prev, drafts: { ...prev.drafts, [key]: v } } : prev) }}
+                      onCompositionStart={() => { composingRef.current = true }}
+                      onCompositionEnd={e => {
+                        composingRef.current = false
+                        const v = (e.target as HTMLTextAreaElement).value
+                        setMobileEdit(prev => prev ? { ...prev, drafts: { ...prev.drafts, [key]: v } } : prev)
+                      }}
                       className="w-full resize-y rounded-xl border border-slate-300 px-3 py-2.5 text-[16px] leading-6 text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                     />
                   </label>
