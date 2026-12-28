@@ -2322,9 +2322,13 @@ export function SheetTable({
       void pasteAtSelection(text)
     }
     document.addEventListener('paste', onGlobalPaste)
+    // 切到其它软件后再回来，表内旧复制内容一律作废，防止误粘旧数据
+    function onWindowBlur() { copiedRef.current = null }
+    window.addEventListener('blur', onWindowBlur)
     return () => {
       document.removeEventListener('keydown', onGlobalKeyDown)
       document.removeEventListener('paste', onGlobalPaste)
+      window.removeEventListener('blur', onWindowBlur)
     }
   })
 
@@ -2623,6 +2627,8 @@ export function SheetTable({
         }}
         onPaste={e => {
           if (isEditableTarget()) return
+          // 阻止冒泡到 document 的全局粘贴监听，避免同一次粘贴被执行两遍
+          e.stopPropagation()
           e.preventDefault()
           const text = e.clipboardData.getData('text/plain')
           if (text) void pasteAtSelection(text)

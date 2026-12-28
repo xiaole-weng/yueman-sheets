@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 const STALE_MS = 45_000
-const TICK_MS = 700
+const TICK_MS = 400
 
 // SSE 推送：数据、在线状态、共享筛选一旦变化立即推给浏览器，替代 2 秒轮询
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
