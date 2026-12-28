@@ -819,13 +819,23 @@ export function SheetTable({
       if (closed) return
       try {
         const payload = JSON.parse(ev.data)
-        if (payload?.initial) return
-        // 在编辑/拼音组合中不打断输入，其余情况照常同步（正在编辑的那一行由 applyChangedRows 单独跳过）
-        if (composingRef.current || savingRef.current > 0 || undoingRef.current) return
+        // 首次（含断线重连）推送：断线期间可能有人改过数据，必须补一次全量，否则会一直停在旧数据
+        if (payload?.initial) {
+          if (Date.now() - lastLoadAtRef.current > 3000) void loadAll(true, true)
+          return
+        }
+        // 只在拼音组合时暂停，避免打断输入；正在编辑的那一行由 applyChangedRows 单独跳过
+        if (composingRef.current) return
         const changed = Array.isArray(payload?.changes) ? payload.changes : []
         if (changed.length) applyChangedRows(changed)
         const realCount = rowsRef.current.filter(row => !row._blank).length
-        const needFull = payload?.changesTruncated || Number(payload?.rowCount) !== realCount
+        const serverCount = Number(payload?.rowCount)
+        // 服务器行数变少说明有人撤销/删除了行，本机的旧行必须立刻丢掉
+        if (Number.isFinite(serverCount) && serverCount < realCount) {
+          void loadAll(true, true)
+          return
+        }
+        const needFull = payload?.changesTruncated || (Number.isFinite(serverCount) && serverCount !== realCount)
         if (needFull && !editingRef.current && Date.now() - lastLoadAtRef.current > 5000) void loadAll(true, true)
       } catch {}
     })
@@ -854,11 +864,20 @@ export function SheetTable({
     const handle = setTimeout(() => {
       lastBroadcastSigRef.current = sig
       localViewAtRef.current = Date.now()
-      fetch(`/api/sheets/${sheetId}/view-state`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payload: buildingViewPayload() }),
-      }).catch(() => {})
+      const body = JSON.stringify({ payload: buildingViewPayload() })
+      const send = (retry: number) => {
+        fetch(`/api/sheets/${sheetId}/view-state`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        }).then(res => {
+          // 推送失败（网络抖动/机器重启）时重试一次，避免对方的筛选永远收不到
+          if (!res.ok && retry > 0) window.setTimeout(() => send(retry - 1), 800)
+        }).catch(() => {
+          if (retry > 0) window.setTimeout(() => send(retry - 1), 800)
+        })
+      }
+      send(1)
     }, 400)
     return () => clearTimeout(handle)
   }, [sheetId, me?.id, me?.role, query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir])
@@ -1292,19 +1311,7 @@ export function SheetTable({
   const end = Math.max(start, Math.min(allRows.length - 1, Math.ceil((scrollPos + viewH) / ROW_H) + 8))
   const visible = allRows.slice(start, end + 1)
 
-  // 筛选条件变化后回到顶部：否则停留在已被筛掉的行位置时，整屏只剩空白行，看起来像“表格空白了”
-  const filterResetReadyRef = useRef(false)
-  useEffect(() => {
-    if (!filterResetReadyRef.current) { filterResetReadyRef.current = true; return }
-    const el = boxRef.current
-    if (!el) return
-    restoringScrollRef.current = true
-    el.scrollTop = 0
-    setScrollTop(0)
-    requestAnimationFrame(() => { restoringScrollRef.current = false })
-  }, [query, filters, filterQuery, colorBg, colorFont, condText, condMode, sortCol, sortDir])
-
-  // 行数变少（删除/远端同步）后把滚动位置收回到有效范围内，避免滚过内容末尾导致整屏空白
+  // 行数变少（删除/筛选/远端同步）后把滚动位置收回到有效范围内。只在超出内容时收敛，不主动跳回顶部，避免滚动时被弹回表头
   useEffect(() => {
     const el = boxRef.current
     if (!el) return

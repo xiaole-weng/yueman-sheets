@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
-const MAX_PAYLOAD = 20000
+const MAX_PAYLOAD = 300000
 
 function sanitize(input: any) {
   const payload: any = {}
@@ -10,9 +10,9 @@ function sanitize(input: any) {
 
   const filters: Record<string, string[]> = {}
   if (input?.filters && typeof input.filters === 'object') {
-    Object.entries(input.filters).slice(0, 50).forEach(([key, value]) => {
+    Object.entries(input.filters).slice(0, 100).forEach(([key, value]) => {
       if (Array.isArray(value)) {
-        filters[String(key).slice(0, 64)] = value.slice(0, 500).map(item => String(item).slice(0, 100))
+        filters[String(key).slice(0, 64)] = value.slice(0, 3000).map(item => String(item).slice(0, 100))
       }
     })
   }
