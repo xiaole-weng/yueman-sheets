@@ -2184,7 +2184,8 @@ export function SheetTable({
     if (e.shiftKey && e.key === 'ArrowUp') { e.preventDefault(); moveSelectedRow(-1); return }
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { copySelection(); e.preventDefault(); return }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { pasteAtSelection(); e.preventDefault(); return }
+    // Ctrl+V 交给浏览器原生 paste 事件，直接取 clipboardData，避免读到旧的表内复制内容
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { return }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); return }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); if (!readOnly) redo(); return }
 
@@ -2251,7 +2252,6 @@ export function SheetTable({
       const root = rootRef.current
       if (!root || (e.target instanceof Node && root.contains(e.target))) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') copySelection()
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteAtSelection() }
       // 焦点不在表格内时，方向键同样可以移动选中单元格
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
         (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&

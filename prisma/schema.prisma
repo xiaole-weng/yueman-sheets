@@ -65,6 +65,7 @@ model ExcelRow {
   updatedAt DateTime @updatedAt
   sheet     ExcelSheet @relation(fields: [sheetId], references: [id], onDelete: Cascade)
   @@index([sheetId, rowIndex])
+  @@index([sheetId, updatedAt])
 }
 
 model ShareItem {
