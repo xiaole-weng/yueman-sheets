@@ -315,6 +315,42 @@ export function SheetTable({
   const [editValue, setEditValue] = useState('')
   const [formulaDraft, setFormulaDraft] = useState<string | null>(null)
   const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
+  const [pwLength, setPwLength] = useState(10)
+  const [pwList, setPwList] = useState<string[]>([])
+  const [pwCopied, setPwCopied] = useState('')
+
+  // 密码生成器：数字+小写+大写全部启用，并排除易混淆字符 0O1iIl
+  function generatePassword() {
+    const ambiguous = new Set(['0', 'O', '1', 'i', 'I', 'l'])
+    const pools = ['0123456789', 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ']
+      .map(pool => pool.split('').filter(c => !ambiguous.has(c)).join(''))
+    const total = pools.join('')
+    const chars: string[] = pools.map(pool => pool[Math.floor(Math.random() * pool.length)])
+    while (chars.length < pwLength) chars.push(total[Math.floor(Math.random() * total.length)])
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const tmp = chars[i]; chars[i] = chars[j]; chars[j] = tmp
+    }
+    const password = chars.slice(0, pwLength).join('')
+    setPwList(list => [password, ...list].slice(0, 60))
+  }
+
+  async function copyPassword(text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      const el = document.createElement('textarea')
+      el.value = text
+      el.style.position = 'fixed'
+      el.style.opacity = '0'
+      document.body.appendChild(el)
+      el.select()
+      document.execCommand('copy')
+      document.body.removeChild(el)
+    }
+    setPwCopied(text)
+    window.setTimeout(() => setPwCopied(''), 1200)
+  }
   const [allSelected, setAllSelected] = useState(false)
   const [history, setHistory] = useState<any[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -2194,6 +2230,7 @@ export function SheetTable({
           )}
         </div>
       )}
+      <div className={isPage ? '' : 'grid gap-3 lg:grid-cols-2'}>
       <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-white to-slate-50 px-4 py-3 shadow-sm">
         <div className="w-36 shrink-0">
           <div className="text-[14px] font-semibold text-slate-700 truncate">{formulaCol?.label || '单元格内容'}</div>
@@ -2219,6 +2256,47 @@ export function SheetTable({
           className="flex-1 min-w-0 resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-[14px] leading-6 font-normal text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 read-only:bg-slate-50 read-only:text-slate-500"
           spellCheck={false}
         />
+      </div>
+      {!isPage && (
+        <div className="flex flex-col justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
+          <div className="flex items-center gap-2 text-[13px]">
+            <span className="font-semibold text-slate-700">密码生成器</span>
+            <span className="text-slate-400">长度</span>
+            <select
+              value={pwLength}
+              onChange={e => setPwLength(Number(e.target.value))}
+              className="rounded-md border border-slate-300 px-1.5 py-1 text-[13px] outline-none focus:border-blue-500"
+            >
+              {Array.from({ length: 16 }).map((_, i) => (
+                <option key={i} value={i + 5}>{i + 5}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={generatePassword}
+              className="rounded-md bg-blue-600 px-2.5 py-1 text-[13px] font-medium text-white transition hover:bg-blue-700"
+            >生成密码</button>
+            <button
+              type="button"
+              onClick={() => { setPwList([]); setPwCopied('') }}
+              className="rounded-md border border-slate-300 px-2.5 py-1 text-[13px] text-slate-600 transition hover:bg-slate-50"
+            >清空密码表</button>
+            {pwCopied && <span className="text-[12px] text-green-600">已复制</span>}
+          </div>
+          <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-0.5">
+            {pwList.length === 0 && <span className="text-[12px] text-slate-400">生成的密码会横着显示在这里，点一下就复制</span>}
+            {pwList.map((pw, i) => (
+              <button
+                key={`${pw}-${i}`}
+                type="button"
+                onClick={() => copyPassword(pw)}
+                title="点击复制"
+                className="shrink-0 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 font-mono text-[13px] text-blue-800 transition hover:bg-blue-100"
+              >{pw}</button>
+            ))}
+          </div>
+        </div>
+      )}
       </div>
       {tabsSlot}
       <div className="toolbar flex items-center gap-2 flex-wrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm">
