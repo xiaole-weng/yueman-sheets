@@ -391,10 +391,12 @@ export function SheetTable({
   const [mobileEdit, setMobileEdit] = useState<{ rowId: number; colKey: string | null; drafts: Record<string, string> } | null>(null)
 
   const appliedViewRef = useRef(0)
+  const appliedViewSigRef = useRef('')
   const skipSigRef = useRef('')
   const lastBroadcastSigRef = useRef('')
   const remoteApplyingRef = useRef(false)
   const editingRef = useRef(false)
+  const editingCellRef = useRef<{ rowId: number; colKey: string } | null>(null)
   const savingRef = useRef(0)
   const scrollRestoredRef = useRef(false)
   const historyOpenRef = useRef(false)
@@ -563,6 +565,12 @@ export function SheetTable({
   function updateRows(next: Row[]) {
     // 按 id 去重，避免同一行被重复插入后在不同位置重复显示同一内容
     const unique = dedupeRows(next)
+    const prev = rowsRef.current
+    // 数据完全没变化时不触发重渲染，避免实时轮询导致表格闪烁
+    if (prev.length === unique.length && prev.every((r, i) => r === unique[i])) {
+      rowsCache.set(sheetId, unique)
+      return
+    }
     setRows(unique)
     rowsCache.set(sheetId, unique)
     rowsRef.current = unique
@@ -610,6 +618,7 @@ export function SheetTable({
 
   useEffect(() => {
     editingRef.current = Boolean(editingCell || editingCol)
+    editingCellRef.current = editingCell
   }, [editingCell, editingCol])
 
   useEffect(() => {
@@ -623,12 +632,17 @@ export function SheetTable({
   function applyChangedRows(changed: any[]) {
     if (!changed.length) return
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
+    let touched = false
     changed.forEach(item => {
+      // 正在编辑的行先不覆盖，避免输入被远端数据冲掉
+      if (editingCellRef.current?.rowId === item.id) return
+      touched = true
       const existing = byId.get(item.id)
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version })
     })
+    if (!touched) return
     const nextRows = Array.from(byId.values()).sort((a, b) => a.rowIndex - b.rowIndex)
     remoteApplyingRef.current = true
     updateRows(nextRows)
@@ -661,7 +675,12 @@ export function SheetTable({
           const updatedAt = Number(state?.updatedAt || 0)
           if (state?.payload && updatedAt > appliedViewRef.current) {
             appliedViewRef.current = updatedAt
-            applyRemoteView(state.payload)
+            // 同一份视图只应用一次，避免每轮轮询重复套用筛选造成闪烁
+            const sig = payloadSignature(state.payload)
+            if (sig !== appliedViewSigRef.current) {
+              appliedViewSigRef.current = sig
+              applyRemoteView(state.payload)
+            }
           }
 
           const historyVersion = Number(data?.historyVersion || 0)
@@ -976,9 +995,17 @@ export function SheetTable({
   }
 
   function displayValue(key: string, v: any) {
-    // 年份只按列设置，未开启的日期列始终隐藏年份
+    // 年份只按列设置，未开启的日期列始终隐藏年份（单/双位月日都能识别）
     const showColumnYear = yearCols[key] === true
-    if (!showColumnYear && typeof v === 'string' && /^\d{4}[\/\-]\d{2}[\/\-]\d{2}/.test(v)) return v.slice(5)
+    if (typeof v === 'string' && v.trim()) {
+      const text = v.trim()
+      const p = parseDate(text)
+      if (p && p.d != null && /^\s*\d{1,4}\s*[\/\-年月.]/.test(text)) {
+        const mm = String(p.mo).padStart(2, '0')
+        const dd = String(p.d).padStart(2, '0')
+        return showColumnYear ? `${p.y}/${mm}/${dd}` : `${mm}/${dd}`
+      }
+    }
     return v ?? ''
   }
 
@@ -1070,6 +1097,12 @@ export function SheetTable({
         if (an !== null && bn !== null) return (an - bn) * dir
         return String(av ?? '').localeCompare(String(bv ?? '')) * dir
       })
+    }
+    // 正在编辑的行即使被筛选条件排除也要保留显示，避免输入时行突然消失
+    const editingRowId = editingCellRef.current?.rowId
+    if (editingRowId != null && !list.some(r => r.id === editingRowId)) {
+      const editingRow = rows.find(r => r.id === editingRowId)
+      if (editingRow) list = [editingRow, ...list]
     }
     return list
   }, [rows, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir])
@@ -1953,14 +1986,23 @@ export function SheetTable({
     }
     if (!matrix || !matrix.length) return
 
+    // 以“真正选中的单元格”为准，避免粘贴写到旧选区里没被选中的格子
+    const selRowIdx = selectedRow != null ? allRows.findIndex(r => r.id === selectedRow) : -1
+    const selColIdx = selectedCol ? cols.findIndex(c => c.key === selectedCol) : -1
+    const rangeContainsSel = Boolean(rangeSel) && selRowIdx >= 0 && selColIdx >= 0 &&
+      selRowIdx >= Math.min(rangeSel!.rowA, rangeSel!.rowB) && selRowIdx <= Math.max(rangeSel!.rowA, rangeSel!.rowB) &&
+      selColIdx >= Math.min(rangeSel!.colA, rangeSel!.colB) && selColIdx <= Math.max(rangeSel!.colA, rangeSel!.colB)
     let rowStart = 0
     let colStart = 0
-    if (rangeSel) {
+    if (selRowIdx >= 0 && selColIdx >= 0 && (!rangeSel || !rangeContainsSel)) {
+      rowStart = selRowIdx
+      colStart = selColIdx
+    } else if (rangeSel) {
       rowStart = Math.min(rangeSel.rowA, rangeSel.rowB)
       colStart = Math.min(rangeSel.colA, rangeSel.colB)
-    } else if (selectedRow != null) {
-      rowStart = Math.max(0, allRows.findIndex(r => r.id === selectedRow))
-      colStart = Math.max(0, cols.findIndex(c => c.key === selectedCol))
+    } else if (selRowIdx >= 0) {
+      rowStart = Math.max(0, selRowIdx)
+      colStart = Math.max(0, selColIdx)
     }
 
     const prev = rowsRef.current
@@ -2136,7 +2178,19 @@ export function SheetTable({
       if (e.shiftKey && e.key === 'ArrowUp') { e.preventDefault(); moveSelectedRow(-1) }
     }
     document.addEventListener('keydown', onGlobalKeyDown)
-    return () => document.removeEventListener('keydown', onGlobalKeyDown)
+    // 任何快捷键/外部工具触发的粘贴事件都写入当前选中单元格
+    function onGlobalPaste(e: ClipboardEvent) {
+      if (editingCellRef.current || isEditableTarget()) return
+      const text = e.clipboardData?.getData('text/plain')
+      if (!text) return
+      e.preventDefault()
+      void pasteAtSelection(text)
+    }
+    document.addEventListener('paste', onGlobalPaste)
+    return () => {
+      document.removeEventListener('keydown', onGlobalKeyDown)
+      document.removeEventListener('paste', onGlobalPaste)
+    }
   })
 
   const orangeBox = 'outline outline-2 outline-orange-500 -outline-offset-1 z-20'
