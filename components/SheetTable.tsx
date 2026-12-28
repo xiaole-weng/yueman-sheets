@@ -917,14 +917,63 @@ export function SheetTable({
     return v ?? ''
   }
 
-  // 按内容筛选的候选值只取当前列真实存在的值，并统计出现次数
+  // 统一筛选判定；skipKey 用于“该列自身筛选不参与”的场景
+  function passesFilters(r: Row, skipKey?: string) {
+    if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
+    if (query && !cols.some(c => String(r.data[c.key] ?? '').toLowerCase().includes(query.toLowerCase()))) return false
+    for (const [k, text] of Object.entries(filterQuery)) {
+      if (k === skipKey) continue
+      const needle = String(text || '').trim().toLowerCase()
+      if (!needle) continue
+      if (!String(r.data[k] ?? '').toLowerCase().includes(needle)) return false
+    }
+    for (const [k, set] of Object.entries(filters)) {
+      if (k === skipKey) continue
+      if (set.size === 0) continue
+      const col = cols.find(c => c.key === k)
+      const val = String(r.data[k] ?? '').trim()
+      const isDate = col && /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
+      if (isDate) {
+        if (!set.has(normDateStr(val))) return false
+      } else {
+        const matched = Array.from(set).some(sv => (sv === '(空)' ? '' : sv) === val)
+        if (!matched) return false
+      }
+    }
+    if (colorCol && (colorBg.size > 0 || colorFont.size > 0)) {
+      const styles = (r.data.__styles || {}) as Record<string, any>
+      const st = styles[colorCol]
+      const matchBg = (color: string) => {
+        const target = color === '__none__' ? '__none__' : normColor(color)
+        if (normColor(st?.bg) === target) return true
+        return rowStatusOf(r) === '✅' && target === '#C6EFCE'
+      }
+      const matchFont = (color: string) => {
+        const target = color === '__none__' ? '__none__' : normColor(color)
+        if (normColor(st?.font) === target) return true
+        const stt = rowStatusOf(r)
+        if (stt === '❌' && target === '#DC2626') return true
+        if (stt === '🟢' && target === '#1D4ED8') return true
+        return false
+      }
+      if (colorBg.size > 0 && !Array.from(colorBg).some(matchBg)) return false
+      if (colorFont.size > 0 && !Array.from(colorFont).some(matchFont)) return false
+    }
+    return true
+  }
+
+  // 候选值只统计“除本列筛选外”仍存在的数据，避免出现当前视图里根本不存在的无关内容
+  const openColRows = useMemo(() => {
+    if (!openCol) return [] as Row[]
+    return rows.filter(r => passesFilters(r, openCol))
+  }, [rows, openCol, query, filters, filterQuery, colorBg, colorFont, colorCol, cols])
+
   const openColValues = useMemo(() => {
     const list: Array<{ value: string; count: number }> = []
     if (!openCol) return list
     const map = new Map<string, number>()
     let emptyCount = 0
-    rows.forEach(r => {
-      if (r.data.__deleted || r.data.__summary || r.data.__empty) return
+    openColRows.forEach(r => {
       const raw = r.data[openCol]
       if (raw === null || raw === undefined || typeof raw === 'object') { emptyCount += 1; return }
       const text = String(raw).trim()
@@ -936,55 +985,10 @@ export function SheetTable({
       .forEach(([value, count]) => list.push({ value, count }))
     if (emptyCount) list.unshift({ value: '', count: emptyCount })
     return list
-  }, [rows, openCol])
+  }, [openColRows, openCol])
 
   const displayed = useMemo(() => {
-    let list = rows.filter(r => {
-      if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
-      if (query && !cols.some(c => String(r.data[c.key] ?? '').toLowerCase().includes(query.toLowerCase()))) return false
-      for (const [k, text] of Object.entries(filterQuery)) {
-        const needle = String(text || '').trim().toLowerCase()
-        if (!needle) continue
-        if (!String(r.data[k] ?? '').toLowerCase().includes(needle)) return false
-      }
-      for (const [k, set] of Object.entries(filters)) {
-        if (set.size === 0) continue
-        const col = cols.find(c => c.key === k)
-        const val = String(r.data[k] ?? '').trim()
-        const isDate = col && /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
-        if (isDate) {
-          if (!set.has(normDateStr(val))) return false
-        } else {
-          const matched = Array.from(set).some(sv => {
-            const target = sv === '(空)' ? '' : sv
-            return target === val
-          })
-          if (!matched) return false
-        }
-      }
-      if (colorCol && (colorBg.size > 0 || colorFont.size > 0)) {
-        const styles = (r.data.__styles || {}) as Record<string, any>
-        const st = styles[colorCol]
-        const matchBg = (color: string) => {
-          const target = color === '__none__' ? '__none__' : normColor(color)
-          if (normColor(st?.bg) === target) return true
-          const stt = rowStatusOf(r)
-          if (stt === '✅' && target === '#C6EFCE') return true
-          return false
-        }
-        const matchFont = (color: string) => {
-          const target = color === '__none__' ? '__none__' : normColor(color)
-          if (normColor(st?.font) === target) return true
-          const stt = rowStatusOf(r)
-          if (stt === '❌' && target === '#DC2626') return true
-          if (stt === '🟢' && target === '#1D4ED8') return true
-          return false
-        }
-        if (colorBg.size > 0 && !Array.from(colorBg).some(matchBg)) return false
-        if (colorFont.size > 0 && !Array.from(colorFont).some(matchFont)) return false
-      }
-      return true
-    })
+    let list = rows.filter(r => passesFilters(r))
     if (sortCol) {
       const col = cols.find(c => c.key === sortCol)
       const isDate = col && /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
@@ -1652,10 +1656,10 @@ export function SheetTable({
     setSortDir('asc')
   }
 
-  function startCellEdit(row: Row, colKey: string) {
+  function startCellEdit(row: Row, colKey: string, initial?: string) {
     if (readOnly) return
     if (row._blank) {
-      const data = { ...row.data, [colKey]: '' }
+      const data = { ...row.data, [colKey]: initial ?? '' }
       fetch('/api/rows', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1666,13 +1670,13 @@ export function SheetTable({
           setSelectedRow(d.row.id)
           setSelectedCol(colKey)
           setEditingCell({ rowId: d.row.id, colKey })
-          setEditValue(String(d.row.data[colKey] ?? ''))
+          setEditValue(initial ?? String(d.row.data[colKey] ?? ''))
         }
       })
       return
     }
     setEditingCell({ rowId: row.id, colKey })
-    setEditValue(String(row.data[colKey] ?? ''))
+    setEditValue(initial ?? String(row.data[colKey] ?? ''))
   }
 
   function commitCellEdit() {
@@ -2020,6 +2024,17 @@ export function SheetTable({
       if (row && !readOnly) {
         e.preventDefault()
         startCellEdit(row, selectedCol || cols[0].key)
+        return
+      }
+    }
+
+    // 选中后直接输入字符即进入编辑（与 WPS 一致），同时保留复制能力
+    if (!isInput && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && selectedRow != null && selectedCol && !readOnly) {
+      const multi = rangeSel && (rangeSel.rowA !== rangeSel.rowB || rangeSel.colA !== rangeSel.colB)
+      const row = allRows.find(item => item.id === selectedRow)
+      if (row && !multi) {
+        e.preventDefault()
+        startCellEdit(row, selectedCol, e.key)
         return
       }
     }
@@ -2699,6 +2714,8 @@ export function SheetTable({
                           onMouseDown={(e) => {
                             if (e.button !== 0) return
                             e.stopPropagation()
+                            // 状态列用原生下拉，不能阻止默认行为，否则手机/桌面都无法展开选择
+                            if (isStatusCol) return
                             e.preventDefault()
                             if (e.shiftKey && selectedRow != null && selectedCol != null) {
                               const curRowIdx = allRows.findIndex(x => x.id === selectedRow)
