@@ -403,6 +403,8 @@ export function SheetTable({
   const lastLoadAtRef = useRef(0)
   // 拼音输入法组合中：此时不能改写受控值，否则首个字母会被吞掉
   const composingRef = useRef(false)
+  // 筛选结果缓存（按行对象复用，筛选条件变化时整体失效）
+  const passCacheRef = useRef<{ sig: string; map: WeakMap<Row, boolean> }>({ sig: '', map: new WeakMap() })
   const writeSeqRef = useRef(0)
   const skipSigRef = useRef('')
   const lastBroadcastSigRef = useRef('')
@@ -689,17 +691,22 @@ export function SheetTable({
     if (!changed.length) return
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
     let touched = false
+    // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
+    let orderChanged = false
     changed.forEach(item => {
       // 正在编辑的行先不覆盖，避免输入被远端数据冲掉
       if (editingCellRef.current?.rowId === item.id) return
       touched = true
       const existing = byId.get(item.id)
+      if (!existing || existing.rowIndex !== item.rowIndex) orderChanged = true
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version })
     })
     if (!touched) return
-    const nextRows = Array.from(byId.values()).sort((a, b) => a.rowIndex - b.rowIndex)
+    const nextRows = orderChanged
+      ? Array.from(byId.values()).sort((a, b) => a.rowIndex - b.rowIndex)
+      : Array.from(byId.values())
     remoteApplyingRef.current = true
     updateRows(nextRows)
     remoteApplyingRef.current = false
@@ -1239,11 +1246,32 @@ export function SheetTable({
     return list
   }, [openColRows, openCol])
 
+  // 筛选结果缓存：上表有上万行，筛选条件不变时每行结果直接复用，只有内容变化的行才重新判断
+  const filterSig = useMemo(() => JSON.stringify({
+    q: query,
+    f: Object.keys(filters).sort().map(k => [k, Array.from(filters[k] || []).sort()]),
+    fq: filterQuery,
+    bg: Array.from(colorBg).sort(),
+    ft: Array.from(colorFont).sort(),
+    cc: colorCol,
+    ct: condText,
+    cm: condMode,
+  }), [query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode])
+
   const displayed = useMemo(() => {
+    if (passCacheRef.current.sig !== filterSig) passCacheRef.current = { sig: filterSig, map: new WeakMap() }
+    const cache = passCacheRef.current.map
+    const pass = (r: Row) => {
+      const hit = cache.get(r)
+      if (hit !== undefined) return hit
+      const ok = passesFilters(r)
+      cache.set(r, ok)
+      return ok
+    }
     // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
-      return pinnedIds.has(r.id) || passesFilters(r)
+      return pinnedIds.has(r.id) || pass(r)
     })
     if (sortCol) {
       const col = cols.find(c => c.key === sortCol)
@@ -1264,10 +1292,21 @@ export function SheetTable({
     if (editingRowId != null && !list.some(r => r.id === editingRowId)) {
       const editingRow = rows.find(r => r.id === editingRowId)
       // 已删除的行不能再因为“正在编辑”被塞回列表
-      if (editingRow && !editingRow.data.__deleted && !editingRow.data.__summary && !editingRow.data.__empty) list = [editingRow, ...list]
+      if (editingRow && !editingRow.data.__deleted && !editingRow.data.__summary && !editingRow.data.__empty) {
+        // 按它在原表中的位置插回去，不要挪到表格最上面，否则编辑时行会跳来跳去
+        let insertAt = list.length
+        if (!sortCol) {
+          const idSet = new Set(list.map(r => r.id))
+          const originIdx = rows.indexOf(editingRow)
+          for (let i = originIdx + 1; i < rows.length; i++) {
+            if (idSet.has(rows[i].id)) { insertAt = list.findIndex(r => r.id === rows[i].id); break }
+          }
+        }
+        list = [...list.slice(0, insertAt), editingRow, ...list.slice(insertAt)]
+      }
     }
     return list
-  }, [rows, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir, pinnedIds])
+  }, [rows, filterSig, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir, pinnedIds])
 
   // 用户主动改变筛选条件后，取消临时保留显示
   useEffect(() => {
@@ -3231,15 +3270,9 @@ export function SheetTable({
                               autoFocus
                               data-row-id={r.id}
                               data-col-key={c.key}
-                              value={editValue}
-                              // 拼音输入法组合期间不回写 state，否则 React 重渲染会打断组合、吞掉首个字母
-                              onChange={e => { if (!composingRef.current) setEditValue(e.target.value) }}
-                              onCompositionStart={() => { composingRef.current = true }}
-                              onCompositionEnd={e => {
-                                composingRef.current = false
-                                setEditValue((e.target as HTMLInputElement).value)
-                              }}
-                              onBlur={() => { composingRef.current = false; commitCellEdit() }}
+                              // 非受控输入：打字时不触发整表重渲染，单元格不会再闪烁，拼音输入法也不会被打断
+                              defaultValue={editValue}
+                              onBlur={commitCellEdit}
                               onKeyDown={e => {
                                 // 组合中的回车是选候选词，不能当成保存
                                 if (e.nativeEvent.isComposing || composingRef.current) return
