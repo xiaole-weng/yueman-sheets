@@ -74,9 +74,16 @@ function loadColsCache(sheetId: number): Col[] | undefined {
 }
 
 function parseDate(v: string) {
-  const m = String(v ?? '').match(/^(\d{4})[\/\-年](\d{1,2})(?:[\/\-月](\d{1,2}))?/)
-  if (!m) return null
-  return { y: Number(m[1]), mo: Number(m[2]), d: m[3] ? Number(m[3]) : null }
+  // 支持 2026/12/28、2026-12-28、2026年12月28日，以及只写月日 12/28、12-28、12月28日
+  const m = String(v ?? '').match(/^(\d{4})[\/\-年.](\d{1,2})(?:[\/\-月.](\d{1,2}))?/)
+  if (m) return { y: Number(m[1]), mo: Number(m[2]), d: m[3] ? Number(m[3]) : null }
+  const md = String(v ?? '').match(/^\s*(\d{1,2})\s*[\/\-月.\s]\s*(\d{1,2})\s*日?\s*$/)
+  if (md) {
+    const mo = Number(md[1])
+    const d = Number(md[2])
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return { y: new Date().getFullYear(), mo, d }
+  }
+  return null
 }
 
 function normDateStr(v: string): string {
@@ -99,6 +106,17 @@ function parseClipboardText(text: string): string[][] {
   while (rows.length && rows[0].trim() === '') rows.shift()
   while (rows.length && rows[rows.length - 1].trim() === '') rows.pop()
   return rows.map(r => r.split('\t')).filter(r => r.some(c => c.trim() !== ''))
+}
+
+function dedupeRows(list: Row[]): Row[] {
+  const seen = new Set<number>()
+  const out: Row[] = []
+  for (const r of list) {
+    if (seen.has(r.id)) continue
+    seen.add(r.id)
+    out.push(r)
+  }
+  return out
 }
 
 function chunk<T>(arr: T[], size: number): T[][] {
@@ -472,8 +490,8 @@ export function SheetTable({
     if (!force) {
       const cached = rowsCache.get(sheetId)
       if (cached) {
-        setRows(cached)
-        rowsRef.current = cached
+        setRows(dedupeRows(cached))
+        rowsRef.current = dedupeRows(cached)
         setLoading(false)
         return
       }
@@ -485,13 +503,11 @@ export function SheetTable({
       const first: any = await fetch(`/api/rows?sheetId=${sheetId}&offset=0&limit=800`, { cache: 'no-store' })
         .then(r => r.ok ? r.json() : {})
         .catch(() => ({}))
-      const firstList: Row[] = Array.isArray(first?.rows) ? first.rows : []
+      const firstList: Row[] = Array.isArray(first?.rows) ? dedupeRows(first.rows) : []
       const total = Number(first?.total ?? firstList.length)
       let all = firstList
       if (showProgress && firstList.length) {
-        setRows(firstList)
-        rowsCache.set(sheetId, firstList)
-        rowsRef.current = firstList
+        updateRows(firstList)
         setLoading(false)
       }
       if (total > all.length) {
@@ -506,9 +522,7 @@ export function SheetTable({
         for (const page of pages) all = all.concat(Array.isArray(page?.rows) ? page.rows : [])
       }
       if (!showProgress || total > firstList.length || !firstList.length) {
-        setRows(all)
-        rowsCache.set(sheetId, all)
-        rowsRef.current = all
+        updateRows(all)
       }
     } finally {
       if (!silent) setLoading(false)
@@ -537,9 +551,11 @@ export function SheetTable({
   }, [])
 
   function updateRows(next: Row[]) {
-    setRows(next)
-    rowsCache.set(sheetId, next)
-    rowsRef.current = next
+    // 按 id 去重，避免同一行被重复插入后在不同位置重复显示同一内容
+    const unique = dedupeRows(next)
+    setRows(unique)
+    rowsCache.set(sheetId, unique)
+    rowsRef.current = unique
   }
 
   function buildingViewPayload() {
@@ -1694,23 +1710,7 @@ export function SheetTable({
 
   function startCellEdit(row: Row, colKey: string, initial?: string) {
     if (readOnly) return
-    if (row._blank) {
-      const data = { ...row.data, [colKey]: initial ?? '' }
-      fetch('/api/rows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, data }),
-      }).then(r => r.json()).then(d => {
-        if (d.row) {
-          updateRows([...rowsRef.current, d.row])
-          setSelectedRow(d.row.id)
-          setSelectedCol(colKey)
-          setEditingCell({ rowId: d.row.id, colKey })
-          setEditValue(initial ?? String(d.row.data[colKey] ?? ''))
-        }
-      })
-      return
-    }
+    // 空白行不预先创建记录，只在真正输入内容并提交时才新增，避免凭空多出一行
     setEditingCell({ rowId: row.id, colKey })
     setEditValue(initial ?? String(row.data[colKey] ?? ''))
   }
@@ -1721,6 +1721,10 @@ export function SheetTable({
     if (row) {
       const raw = row.data[editingCell.colKey] ?? ''
       if (String(raw) !== editValue) saveCell(row, editingCell.colKey, editValue)
+    } else {
+      // 空白行：只有输入了内容才创建新行
+      const blank = allRows.find(r => r.id === editingCell.rowId)
+      if (blank && String(editValue ?? '') !== '') saveCell(blank, editingCell.colKey, editValue)
     }
     setEditingCell(null)
   }
@@ -2611,7 +2615,7 @@ export function SheetTable({
                                   <div className="flex gap-2 mt-1 flex-wrap items-center">
                                     <button
                                       title="无填充/白"
-                                      onClick={() => setColorBg(cf => { const s = new Set(cf); if (s.has('__none__')) s.delete('__none__'); else s.add('__none__'); return s })}
+                                      onClick={() => { setColorCol(c.key); setColorBg(cf => { const s = new Set(cf); if (s.has('__none__')) s.delete('__none__'); else s.add('__none__'); return s }) }}
                                       className={`w-6 h-6 rounded-full border border-black bg-white flex items-center justify-center ${colorBg.has('__none__') ? 'ring-2 ring-blue-500' : ''}`}
                                     >
                                       <span className="block w-4 h-[1px] bg-black rotate-45" />
@@ -2619,7 +2623,7 @@ export function SheetTable({
                                     {columnColors.bg.map(col => (
                                       <button
                                         key={col}
-                                        onClick={() => setColorBg(cf => { const s = new Set(cf); if (s.has(col)) s.delete(col); else s.add(col); return s })}
+                                        onClick={() => { setColorCol(c.key); setColorBg(cf => { const s = new Set(cf); if (s.has(col)) s.delete(col); else s.add(col); return s }) }}
                                         className={`w-6 h-6 rounded-full border border-black ${colorBg.has(col) ? 'ring-2 ring-blue-500' : ''}`}
                                         style={{ backgroundColor: col }}
                                         title={col}
@@ -2632,7 +2636,7 @@ export function SheetTable({
                                   <div className="flex gap-2 mt-1 flex-wrap items-center">
                                     <button
                                       title="无字体色"
-                                      onClick={() => setColorFont(cf => { const s = new Set(cf); if (s.has('__none__')) s.delete('__none__'); else s.add('__none__'); return s })}
+                                      onClick={() => { setColorCol(c.key); setColorFont(cf => { const s = new Set(cf); if (s.has('__none__')) s.delete('__none__'); else s.add('__none__'); return s }) }}
                                       className={`w-6 h-6 rounded-full border border-black bg-white flex items-center justify-center font-bold ${colorFont.has('__none__') ? 'ring-2 ring-blue-500' : ''}`}
                                     >
                                       <span className="block w-4 h-[1px] bg-black rotate-45" />
@@ -2640,7 +2644,7 @@ export function SheetTable({
                                     {columnColors.font.map(col => (
                                       <button
                                         key={col}
-                                        onClick={() => setColorFont(cf => { const s = new Set(cf); if (s.has(col)) s.delete(col); else s.add(col); return s })}
+                                        onClick={() => { setColorCol(c.key); setColorFont(cf => { const s = new Set(cf); if (s.has(col)) s.delete(col); else s.add(col); return s }) }}
                                         className={`w-6 h-6 rounded-full border border-black bg-white flex items-center justify-center font-bold ${colorFont.has(col) ? 'ring-2 ring-blue-500' : ''}`}
                                         style={{ color: col }}
                                         title={col}
