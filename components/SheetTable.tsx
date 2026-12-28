@@ -392,6 +392,8 @@ export function SheetTable({
 
   const appliedViewRef = useRef(0)
   const appliedViewSigRef = useRef('')
+  const localViewAtRef = useRef(0)
+  const writeSeqRef = useRef(0)
   const skipSigRef = useRef('')
   const lastBroadcastSigRef = useRef('')
   const remoteApplyingRef = useRef(false)
@@ -509,6 +511,8 @@ export function SheetTable({
       }
     }
     if (!silent) setLoading(true)
+    // 记录请求发出时的本地写入序号，返回时若有本地写入则不覆盖，避免刚粘贴/清空的内容被旧数据冲掉
+    const startWriteSeq = writeSeqRef.current
     // 切换工作表时保留缓存内容，完整数据到齐后只替换一次，避免先显示部分行再闪动
     const showProgress = !silent && rowsRef.current.length === 0
     try {
@@ -534,7 +538,7 @@ export function SheetTable({
         for (const page of pages) all = all.concat(Array.isArray(page?.rows) ? page.rows : [])
       }
       if (!showProgress || total > firstList.length || !firstList.length) {
-        updateRows(all)
+        if (writeSeqRef.current === startWriteSeq) updateRows(all)
       }
     } finally {
       if (!silent) setLoading(false)
@@ -675,9 +679,11 @@ export function SheetTable({
           const updatedAt = Number(state?.updatedAt || 0)
           if (state?.payload && updatedAt > appliedViewRef.current) {
             appliedViewRef.current = updatedAt
+            // 刚在本地改过筛选时忽略旧视图，避免自己选的颜色/条件被上一版覆盖而闪烁
+            const recentLocal = Date.now() - localViewAtRef.current < 2000
             // 同一份视图只应用一次，避免每轮轮询重复套用筛选造成闪烁
             const sig = payloadSignature(state.payload)
-            if (sig !== appliedViewSigRef.current) {
+            if (!recentLocal && sig !== appliedViewSigRef.current) {
               appliedViewSigRef.current = sig
               applyRemoteView(state.payload)
             }
@@ -706,7 +712,7 @@ export function SheetTable({
             if (!editingRef.current && savingRef.current === 0 && !undoingRef.current) {
               const changed = Array.isArray(data?.changes) ? data.changes : []
               if (changed.length) applyChangedRows(changed)
-              const realCount = rowsRef.current.filter(row => !row._blank && row.id > 0).length
+              const realCount = rowsRef.current.filter(row => !row._blank).length
               if (!changed.length || data?.changesTruncated || Number(data?.rowCount) !== realCount) {
                 await loadAll(true, true)
               }
@@ -758,6 +764,7 @@ export function SheetTable({
     if (sig === lastBroadcastSigRef.current) return
     const handle = setTimeout(() => {
       lastBroadcastSigRef.current = sig
+      localViewAtRef.current = Date.now()
       fetch(`/api/sheets/${sheetId}/view-state`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -866,6 +873,7 @@ export function SheetTable({
 
   async function saveCell(row: Row, key: string, value: any) {
     if (readOnly) return
+    writeSeqRef.current += 1
     // 日期列只输入月/日时，自动补全为完整年月日再保存
     const label = cols.find(c => c.key === key)?.label || ''
     if (/日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(label)) value = normalizeDateInput(value)
@@ -1248,6 +1256,7 @@ export function SheetTable({
 
   async function clearSelectionCells() {
     if (readOnly || !rangeSel) return
+    writeSeqRef.current += 1
     const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
     const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
     const c1 = Math.min(rangeSel.colA, rangeSel.colB)
@@ -1376,6 +1385,7 @@ export function SheetTable({
 
   async function clearRow(row: Row) {
     if (readOnly || row._blank) return
+    writeSeqRef.current += 1
     const prev = rowsRef.current
     const undoItem = pushUndoSnapshot(prev)
     const empty: Record<string, any> = {}
@@ -1455,6 +1465,15 @@ export function SheetTable({
     const selectedRows = allRows.slice(r1, r2 + 1)
     const anchorCol = cols[c1]
     if (!selectedRows.length || !anchorCol) return
+    // 只有区域内有内容时才允许合并，避免多选空白单元格时凭空新增空行
+    const hasContent = selectedRows.some(sel => {
+      for (let ci = c1; ci <= c2; ci++) {
+        const col = cols[ci]
+        if (col && String(sel.data[col.key] ?? '').trim() !== '') return true
+      }
+      return false
+    })
+    if (!hasContent) return alert('所选区域没有内容，无法合并单元格')
 
     const prev = rowsRef.current
     const undoItem = pushUndoSnapshot(prev)
@@ -1985,6 +2004,7 @@ export function SheetTable({
       } catch {}
     }
     if (!matrix || !matrix.length) return
+    writeSeqRef.current += 1
 
     // 以“真正选中的单元格”为准，避免粘贴写到旧选区里没被选中的格子
     const selRowIdx = selectedRow != null ? allRows.findIndex(r => r.id === selectedRow) : -1
@@ -2020,7 +2040,9 @@ export function SheetTable({
       for (let j = 0; j < matrix[i].length; j++) {
         const col = cols[colStart + j]
         if (!col) continue
-        data[col.key] = matrix[i][j]
+        data[col.key] = /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
+          ? normalizeDateInput(matrix[i][j])
+          : matrix[i][j]
         if (styleMatrix?.[i]?.[j]) styles[col.key] = styleMatrix[i][j]
       }
       data.__styles = styles
@@ -2073,6 +2095,28 @@ export function SheetTable({
     }).finally(() => {
       savingRef.current = Math.max(0, savingRef.current - 1)
     })
+  }
+
+  // 键盘上下左右移动选中单元格（与 WPS 一致）
+  function moveSelectionCell(key: string) {
+    if (selectedRow == null || !selectedCol) return
+    const rowIdx = allRows.findIndex(r => r.id === selectedRow)
+    const colIdx = cols.findIndex(c => c.key === selectedCol)
+    if (rowIdx < 0 || colIdx < 0) return
+    let targetRow = rowIdx
+    let targetCol = colIdx
+    if (key === 'ArrowDown') targetRow = Math.min(allRows.length - 1, rowIdx + 1)
+    if (key === 'ArrowUp') targetRow = Math.max(0, rowIdx - 1)
+    if (key === 'ArrowRight') targetCol = Math.min(cols.length - 1, colIdx + 1)
+    if (key === 'ArrowLeft') targetCol = Math.max(0, colIdx - 1)
+    const nextRow = allRows[targetRow]
+    const nextCol = cols[targetCol]
+    if (!nextRow || !nextCol) return
+    setSelectedRow(nextRow.id)
+    setSelectedCol(nextCol.key)
+    setRangeSel({ rowA: targetRow, rowB: targetRow, colA: targetCol, colB: targetCol })
+    if (targetRow * ROW_H < scrollTop) boxRef.current?.scrollTo({ top: targetRow * ROW_H })
+    else if ((targetRow + 1) * ROW_H > scrollTop + viewH) boxRef.current?.scrollTo({ top: (targetRow + 1) * ROW_H - viewH })
   }
 
   function moveSelectedRow(delta: number) {
@@ -2137,6 +2181,16 @@ export function SheetTable({
       if (row && !multi) {
         e.preventDefault()
         startCellEdit(row, selectedCol, e.key)
+        return
+      }
+    }
+
+    // 方向键在选中单元格之间移动
+    if (!isInput && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const multi = rangeSel && (rangeSel.rowA !== rangeSel.rowB || rangeSel.colA !== rangeSel.colB)
+      if (!multi && selectedRow != null && selectedCol) {
+        e.preventDefault()
+        moveSelectionCell(e.key)
         return
       }
     }
