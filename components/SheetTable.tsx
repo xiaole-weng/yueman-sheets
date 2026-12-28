@@ -402,6 +402,8 @@ export function SheetTable({
   const editingRef = useRef(false)
   const editingCellRef = useRef<{ rowId: number; colKey: string } | null>(null)
   const savingRef = useRef(0)
+  // 提交锁：避免回车 + blur 重复提交导致重复建行
+  const commitGuardRef = useRef('')
   const scrollRestoredRef = useRef(false)
   const historyOpenRef = useRef(false)
   const historyVersionRef = useRef(0)
@@ -1885,16 +1887,25 @@ export function SheetTable({
 
   function commitCellEdit() {
     if (!editingCell) return
-    const row = rowsRef.current.find(r => r.id === editingCell.rowId)
+    // 回车后紧接着的 blur 会再次触发提交，这里加锁避免同一单元格重复保存（空格行会重复建行）
+    const cellSig = `${editingCell.rowId}:${editingCell.colKey}:${editValue}`
+    if (commitGuardRef.current === cellSig) {
+      setEditingCell(null)
+      return
+    }
+    commitGuardRef.current = cellSig
+    window.setTimeout(() => { if (commitGuardRef.current === cellSig) commitGuardRef.current = '' }, 600)
+    const cell = editingCell
+    setEditingCell(null)
+    const row = rowsRef.current.find(r => r.id === cell.rowId)
     if (row) {
-      const raw = row.data[editingCell.colKey] ?? ''
-      if (String(raw) !== editValue) saveCell(row, editingCell.colKey, editValue)
+      const raw = row.data[cell.colKey] ?? ''
+      if (String(raw) !== editValue) saveCell(row, cell.colKey, editValue)
     } else {
       // 空白行：只有输入了内容才创建新行
-      const blank = allRows.find(r => r.id === editingCell.rowId)
-      if (blank && String(editValue ?? '') !== '') saveCell(blank, editingCell.colKey, editValue)
+      const blank = allRows.find(r => r.id === cell.rowId)
+      if (blank && String(editValue ?? '') !== '') saveCell(blank, cell.colKey, editValue)
     }
-    setEditingCell(null)
   }
 
   function commitFormulaEdit() {
