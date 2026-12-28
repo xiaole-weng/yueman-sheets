@@ -879,6 +879,10 @@ export function SheetTable({
     if (/日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(label)) value = normalizeDateInput(value)
     const prevSnapshot = rowsRef.current
     const next = { ...row, data: { ...row.data, [key]: value } }
+    // 清空最后一个单元格后整行已无内容，直接删除该行，不保留空行号
+    if (String(value ?? '').trim() === '' && cols.every(c => String(next.data[c.key] ?? '').trim() === '')) {
+      next.data = { ...next.data, __deleted: true }
+    }
     savingRef.current += 1
     try {
       if (row._blank) {
@@ -1991,17 +1995,23 @@ export function SheetTable({
     if (externalText) {
       matrix = parseClipboardText(externalText)
       styleMatrix = matrix.map(row => row.map(() => ({})))
-    } else if (copiedRef.current?.rows?.length) {
-      matrix = copiedRef.current.rows
-      styleMatrix = copiedRef.current.styles
     } else {
-      try {
-        const text = await navigator.clipboard.readText()
-        if (text) {
-          matrix = parseClipboardText(text)
-          styleMatrix = matrix.map(row => row.map(() => ({})))
+      // 优先读系统剪贴板，避免一直粘贴到表内上一次复制的内容
+      let clipText = ''
+      try { clipText = await navigator.clipboard.readText() } catch {}
+      const internal = copiedRef.current
+      const internalText = internal?.rows?.length ? internal.rows.map(row => row.join('\t')).join('\n') : ''
+      if (clipText && clipText.trim()) {
+        matrix = parseClipboardText(clipText)
+        styleMatrix = matrix.map(row => row.map(() => ({})))
+        // 剪贴板内容与表内复制的相同时，沿用原始样式
+        if (internalText && clipText.trim() === internalText.trim() && internal?.styles) {
+          styleMatrix = internal.styles
         }
-      } catch {}
+      } else if (internal?.rows?.length) {
+        matrix = internal.rows
+        styleMatrix = internal.styles
+      }
     }
     if (!matrix || !matrix.length) return
     writeSeqRef.current += 1
@@ -2228,6 +2238,13 @@ export function SheetTable({
       if (!root || (e.target instanceof Node && root.contains(e.target))) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') copySelection()
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteAtSelection() }
+      // 焦点不在表格内时，方向键同样可以移动选中单元格
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+        (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        selectedRow != null && selectedCol) {
+        e.preventDefault()
+        moveSelectionCell(e.key)
+      }
       if (e.shiftKey && e.key === 'ArrowDown') { e.preventDefault(); moveSelectedRow(1) }
       if (e.shiftKey && e.key === 'ArrowUp') { e.preventDefault(); moveSelectedRow(-1) }
     }
@@ -2985,8 +3002,9 @@ export function SheetTable({
                               onChange={e => setEditValue(e.target.value)}
                               onBlur={commitCellEdit}
                               onKeyDown={e => {
-                                if (e.key === 'Enter') { e.preventDefault(); commitCellEdit() }
-                                if (e.key === 'Escape') { e.preventDefault(); setEditingCell(null) }
+                                // 回车保存后把焦点交回表格，方便继续用方向键移动
+                                if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); rootRef.current?.focus() }
+                                if (e.key === 'Escape') { e.preventDefault(); setEditingCell(null); rootRef.current?.focus() }
                               }}
                               className="w-full bg-white text-black outline-none select-text"
                             />
