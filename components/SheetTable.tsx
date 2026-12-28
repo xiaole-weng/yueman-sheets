@@ -728,7 +728,7 @@ export function SheetTable({
         idleTicks = 0
         if (document.visibilityState === 'visible') await loadAll(true, true)
       }
-      if (!cancelled) timer = setTimeout(ping, 2000)
+      if (!cancelled) timer = setTimeout(ping, 15000)
     }
 
     function pingNow() {
@@ -753,7 +753,59 @@ export function SheetTable({
     }
   }, [sheetId])
 
-  // 任意查看者修改筛选后，同步给正在查看同一表格的其他人
+  // SSE 实时推送：数据/在线状态/共享筛选一旦变化立即下发
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return
+    let closed = false
+    let source: EventSource | null = null
+    try {
+      source = new EventSource(`/api/sheets/${sheetId}/stream`)
+    } catch { return }
+
+    source.addEventListener('presence', (ev: MessageEvent) => {
+      if (closed) return
+      try {
+        const payload = JSON.parse(ev.data)
+        const nextViewers = Array.isArray(payload?.viewers) ? payload.viewers : []
+        setViewers(prev => JSON.stringify(prev) === JSON.stringify(nextViewers) ? prev : nextViewers)
+        if (payload?.me) setMe(prev => prev && prev.id === payload.me.id && prev.role === payload.me.role ? prev : payload.me)
+      } catch {}
+    })
+
+    source.addEventListener('rows', (ev: MessageEvent) => {
+      if (closed) return
+      try {
+        const payload = JSON.parse(ev.data)
+        if (payload?.initial) return
+        if (editingRef.current || savingRef.current > 0 || undoingRef.current) return
+        const changed = Array.isArray(payload?.changes) ? payload.changes : []
+        if (changed.length) applyChangedRows(changed)
+        const realCount = rowsRef.current.filter(row => !row._blank).length
+        if (payload?.changesTruncated || Number(payload?.rowCount) !== realCount) void loadAll(true, true)
+      } catch {}
+    })
+
+    source.addEventListener('view', (ev: MessageEvent) => {
+      if (closed) return
+      try {
+        const state = JSON.parse(ev.data)
+        const updatedAt = Number(state?.updatedAt || 0)
+        if (!state?.payload || updatedAt <= appliedViewRef.current) return
+        appliedViewRef.current = updatedAt
+        if (Date.now() - localViewAtRef.current < 2000) return
+        const sig = payloadSignature(state.payload)
+        if (sig === appliedViewSigRef.current) return
+        appliedViewSigRef.current = sig
+        applyRemoteView(state.payload)
+      } catch {}
+    })
+
+    return () => {
+      closed = true
+      source?.close()
+    }
+  }, [sheetId])
+
   useEffect(() => {
     if (!me) return
     const sig = viewSignature({
@@ -2010,20 +2062,18 @@ export function SheetTable({
       matrix = parseClipboardText(externalText)
       styleMatrix = matrix.map(row => row.map(() => ({})))
     } else {
-      // 优先读系统剪贴板，避免一直粘贴到表内上一次复制的内容
+      // 只认系统剪贴板，绝不回退到表内旧复制内容
       let clipText = ''
       try { clipText = await navigator.clipboard.readText() } catch {}
+      if (!clipText || !clipText.trim()) {
+        alert('读取不到剪贴板内容，请按 Ctrl+V 或使用右键“粘贴”')
+        return
+      }
+      matrix = parseClipboardText(clipText)
+      styleMatrix = matrix.map(row => row.map(() => ({})))
       const internal = copiedRef.current
       const internalText = internal?.rows?.length ? internal.rows.map(row => row.join('\t')).join('\n') : ''
-      if (clipText && clipText.trim()) {
-        matrix = parseClipboardText(clipText)
-        styleMatrix = matrix.map(row => row.map(() => ({})))
-        // 剪贴板内容与表内复制的相同时，沿用原始样式
-        if (internalText && clipText.trim() === internalText.trim() && internal?.styles) {
-          styleMatrix = internal.styles
-        }
-      } else if (internal?.rows?.length) {
-        matrix = internal.rows
+      if (internalText && clipText.trim() === internalText.trim() && internal?.styles) {
         styleMatrix = internal.styles
       }
     }

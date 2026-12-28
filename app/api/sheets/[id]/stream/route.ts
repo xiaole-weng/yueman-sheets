@@ -1,0 +1,128 @@
+import { NextRequest } from 'next/server'
+import { prisma } from '@/lib/db'
+import { requireUser } from '@/lib/auth'
+
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
+
+const STALE_MS = 45_000
+const TICK_MS = 700
+
+// SSE 推送：数据、在线状态、共享筛选一旦变化立即推给浏览器，替代 2 秒轮询
+export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
+  const user = await requireUser()
+  const sheetId = Number(params.id)
+  if (!Number.isInteger(sheetId) || sheetId <= 0) return new Response('bad request', { status: 400 })
+  const sheet = await prisma.excelSheet.findUnique({ where: { id: sheetId }, select: { id: true } })
+  if (!sheet) return new Response('not found', { status: 404 })
+
+  const encoder = new TextEncoder()
+  let closed = false
+  let tickTimer: ReturnType<typeof setInterval> | null = null
+  let beatTimer: ReturnType<typeof setInterval> | null = null
+
+  const stream = new ReadableStream({
+    start(controller) {
+      const send = (event: string, data: any) => {
+        if (closed) return
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+        } catch {}
+      }
+
+      let since = new Date()
+      let lastVersion = ''
+      let lastViewAt = 0
+      let ticks = 0
+
+      const tick = async () => {
+        if (closed) return
+        ticks += 1
+        try {
+          if (ticks === 1 || ticks % 8 === 0) {
+            const now = new Date()
+            await prisma.sheetPresence.upsert({
+              where: { sheetId_userId: { sheetId, userId: user.id } },
+              update: { username: user.username, role: user.role, lastSeen: now },
+              create: { sheetId, userId: user.id, username: user.username, role: user.role },
+            })
+            await prisma.sheetPresence.deleteMany({ where: { sheetId, lastSeen: { lt: new Date(now.getTime() - STALE_MS) } } })
+            const viewers = await prisma.sheetPresence.findMany({
+              where: { sheetId, lastSeen: { gte: new Date(now.getTime() - STALE_MS) } },
+              select: { userId: true, username: true, role: true },
+              orderBy: { lastSeen: 'desc' },
+            })
+            send('presence', {
+              viewers,
+              me: { id: user.id, username: user.username, role: user.role },
+            })
+          }
+
+          const agg = await prisma.excelRow.aggregate({
+            where: { sheetId },
+            _max: { updatedAt: true },
+            _count: { _all: true },
+          })
+          const version = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}`
+          if (version !== lastVersion) {
+            const initial = lastVersion === ''
+            let changes: any[] = []
+            if (!initial) {
+              changes = await prisma.excelRow.findMany({
+                where: { sheetId, updatedAt: { gt: since } },
+                select: { id: true, rowIndex: true, data: true, version: true },
+                orderBy: { rowIndex: 'asc' },
+                take: 3000,
+              })
+            }
+            lastVersion = version
+            if (agg._max.updatedAt) since = agg._max.updatedAt
+            send('rows', {
+              initial,
+              dataVersion: version,
+              rowCount: agg._count._all,
+              changes,
+              changesTruncated: changes.length >= 3000,
+            })
+          }
+
+          const viewState = await prisma.sheetViewState.findUnique({ where: { sheetId } })
+          if (viewState && viewState.updatedAt.getTime() !== lastViewAt) {
+            lastViewAt = viewState.updatedAt.getTime()
+            send('view', {
+              payload: viewState.payload,
+              updatedBy: viewState.updatedBy,
+              updatedAt: lastViewAt,
+            })
+          }
+        } catch {}
+      }
+
+      void tick()
+      tickTimer = setInterval(() => { void tick() }, TICK_MS)
+      beatTimer = setInterval(() => send('ping', { t: Date.now() }), 15000)
+
+      const stop = () => {
+        closed = true
+        if (tickTimer) clearInterval(tickTimer)
+        if (beatTimer) clearInterval(beatTimer)
+        try { controller.close() } catch {}
+      }
+      req.signal.addEventListener('abort', stop)
+    },
+    cancel() {
+      closed = true
+      if (tickTimer) clearInterval(tickTimer)
+      if (beatTimer) clearInterval(beatTimer)
+    },
+  })
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    },
+  })
+}
