@@ -86,6 +86,16 @@ function parseDate(v: string) {
   return null
 }
 
+// 只写月日时补全当前年份，保证以后按年/月筛选不会串年
+function normalizeDateInput(value: any): any {
+  if (typeof value !== 'string') return value
+  const text = value.trim()
+  if (!/^\s*\d{1,2}\s*[\/\-月.\s]\s*\d{1,2}\s*日?\s*$/.test(text)) return value
+  const p = parseDate(text)
+  if (!p || p.d == null) return value
+  return `${p.y}/${String(p.mo).padStart(2, '0')}/${String(p.d).padStart(2, '0')}`
+}
+
 function normDateStr(v: string): string {
   const p = parseDate(v)
   if (!p) return v
@@ -837,6 +847,9 @@ export function SheetTable({
 
   async function saveCell(row: Row, key: string, value: any) {
     if (readOnly) return
+    // 日期列只输入月/日时，自动补全为完整年月日再保存
+    const label = cols.find(c => c.key === key)?.label || ''
+    if (/日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(label)) value = normalizeDateInput(value)
     const prevSnapshot = rowsRef.current
     const next = { ...row, data: { ...row.data, [key]: value } }
     savingRef.current += 1
@@ -1002,7 +1015,10 @@ export function SheetTable({
       }
       const matchFont = (color: string) => {
         const target = color === '__none__' ? '__none__' : normColor(color)
-        if (normColor(st?.font) === target) return true
+        // 未设置字体颜色时默认就是黑色，选黑色也要能匹配到
+        const effective = st?.font ? normColor(st.font) : '#000000'
+        if (target === '__none__') return !st?.font
+        if (effective === target) return true
         const stt = rowStatusOf(r)
         if (stt === '❌' && target === '#DC2626') return true
         if (stt === '🟢' && target === '#1D4ED8') return true
@@ -1218,6 +1234,8 @@ export function SheetTable({
         const col = cols[ci]
         if (col) data[col.key] = ''
       }
+      // 整行内容被清空后直接删除该行，不再留下空行占着行号
+      if (cols.every(col => String(data[col.key] ?? '').trim() === '')) data.__deleted = true
       if (!r._blank) updates.push({ id: r.id, data })
       return { ...r, data }
     })
@@ -1329,6 +1347,8 @@ export function SheetTable({
     const undoItem = pushUndoSnapshot(prev)
     const empty: Record<string, any> = {}
     cols.forEach(c => { empty[c.key] = '' })
+    // 整行清空后直接删除，避免留下空行占着行号
+    empty.__deleted = true
     const nextRows = prev.map(r => r.id === row.id ? { ...r, data: empty } : r)
     updateRows(nextRows)
     savingRef.current += 1
