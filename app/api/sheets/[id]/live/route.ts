@@ -50,16 +50,20 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   // 增量同步：只返回上次同步后发生变化的行
   let changes: any[] = []
+  let changesTruncated = false
   const sinceParam = req.nextUrl.searchParams.get('since')
   if (sinceParam) {
     const since = new Date(sinceParam)
     if (!Number.isNaN(since.getTime())) {
-      changes = await prisma.excelRow.findMany({
+      const limit = 4000
+      const list = await prisma.excelRow.findMany({
         where: { sheetId, updatedAt: { gte: since } },
         select: { id: true, rowIndex: true, data: true, version: true },
-        orderBy: { rowIndex: 'asc' },
-        take: 3000,
+        orderBy: { updatedAt: 'asc' },
+        take: limit + 1,
       })
+      changesTruncated = list.length > limit
+      changes = list.slice(0, limit)
     }
   }
 
@@ -78,6 +82,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     rowCount: agg._count._all,
     historyVersion: latestHistory?.id || 0,
     changes,
+    changesTruncated,
     viewState: viewState && hasAdminViewer
       ? { payload: viewState.payload, updatedBy: viewState.updatedBy, updatedAt: viewState.updatedAt.getTime() }
       : null,

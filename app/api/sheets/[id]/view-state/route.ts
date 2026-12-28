@@ -18,6 +18,15 @@ function sanitize(input: any) {
   }
   payload.filters = filters
 
+  const filterQuery: Record<string, string> = {}
+  if (input?.filterQuery && typeof input.filterQuery === 'object') {
+    Object.entries(input.filterQuery).slice(0, 50).forEach(([key, value]) => {
+      const text = String(value ?? '').slice(0, 100)
+      if (text.trim()) filterQuery[String(key).slice(0, 64)] = text
+    })
+  }
+  payload.filterQuery = filterQuery
+
   const colors = (value: any) => Array.isArray(value) ? value.slice(0, 100).map(item => String(item).slice(0, 32)) : []
   payload.colorBg = colors(input?.colorBg)
   payload.colorFont = colors(input?.colorFont)

@@ -134,6 +134,40 @@ export default function FileDetailPage() {
     width: 140,
   }))
 
+  const tabsBar = (
+    <div className="flex gap-1.5 flex-wrap items-center rounded-xl border border-slate-200 bg-slate-50 p-2 text-[14px]">
+      {sheets.map((s: any) => (
+        <button
+          key={s.id}
+          onClick={() => { setSheetId(s.id); setActivePage(null) }}
+          className={`px-3 py-1.5 rounded-lg text-[14px] border ${s.id === sheetId ? 'bg-blue-600 text-white border-blue-600' : 'bg-white border-slate-300'}`}
+        >
+          {s.name}
+        </button>
+      ))}
+      {pages.map(p => (
+        <span key={p.id} className="inline-flex items-center">
+          <button
+            onClick={() => { setActivePage(p.id); setSheetId(null) }}
+            className={`px-3 py-1.5 rounded-l-lg text-[14px] border ${p.id === activePage ? 'bg-green-600 text-white border-green-600' : 'bg-white border-slate-300'}`}
+          >
+            {p.name}
+          </button>
+          <button
+            onClick={() => deletePage(p.id, p.name)}
+            title="删除页面"
+            className={`px-2 py-1.5 rounded-r-lg text-[14px] border border-l-0 ${
+              p.id === activePage ? 'bg-green-600 text-white border-green-600' : 'bg-white border-slate-300 text-red-600'
+            } hover:bg-red-50`}
+          >
+            ×
+          </button>
+        </span>
+      ))}
+      <button onClick={addPage} className="px-3 py-1.5 rounded-lg text-[14px] border border-slate-300 bg-white">+ 新增页面</button>
+    </div>
+  )
+
   return (
     <div className="p-4 space-y-3 text-[14px]">
       <div className="w-full min-h-12 rounded-xl border border-blue-800/20 bg-gradient-to-r from-slate-900 via-blue-900 to-blue-700 text-white flex items-center px-5 py-3 shadow-md">
@@ -161,38 +195,6 @@ export default function FileDetailPage() {
         </div>
       )}
 
-      <div className="flex gap-1.5 flex-wrap items-center rounded-xl border border-slate-200 bg-slate-50 p-2 text-[14px]">
-        {sheets.map((s: any) => (
-          <button
-            key={s.id}
-            onClick={() => { setSheetId(s.id); setActivePage(null) }}
-            className={`px-3 py-1 rounded text-sm border ${s.id === sheetId ? 'bg-blue-600 text-white' : 'bg-white'}`}
-          >
-            {s.name}
-          </button>
-        ))}
-        {pages.map(p => (
-          <span key={p.id} className="inline-flex items-center">
-            <button
-              onClick={() => { setActivePage(p.id); setSheetId(null) }}
-              className={`px-3 py-1 rounded-l text-sm border ${p.id === activePage ? 'bg-green-600 text-white' : 'bg-white'}`}
-            >
-              {p.name}
-            </button>
-            <button
-              onClick={() => deletePage(p.id, p.name)}
-              title="删除页面"
-              className={`px-2 py-1 rounded-r text-sm border border-l-0 ${
-                p.id === activePage ? 'bg-green-600 text-white' : 'bg-white text-red-600'
-              } hover:bg-red-50`}
-            >
-              ×
-            </button>
-          </span>
-        ))}
-        <button onClick={addPage} className="px-3 py-1 rounded text-sm border bg-white">+ 新增页面</button>
-      </div>
-
       {sheet && (
         <SheetTable
           key={sheet.id}
@@ -200,6 +202,7 @@ export default function FileDetailPage() {
           columns={parseColumns(sheet.columns)}
           conditions={sheet.conditions || []}
           readOnly={!canEditFile}
+          tabsSlot={tabsBar}
         />
       )}
 

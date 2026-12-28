@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
@@ -7,6 +7,7 @@ type UndoItem = { rows: Row[]; historyId?: number }
 type FilterState = {
   query: string
   filters: Record<string, Set<string>>
+  filterQuery: Record<string, string>
   colorBg: Set<string>
   colorFont: Set<string>
   colorCol: string | null
@@ -120,6 +121,27 @@ function normColor(c: any): string {
   return s.toUpperCase()
 }
 
+// 年份显示按工作表长期保存，重新打开文件后仍然生效
+const YEAR_COLS_KEY = 'sheet_year_cols_v1'
+
+function loadYearCols(sheetId: number): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(YEAR_COLS_KEY)
+    if (!raw) return {}
+    const item = JSON.parse(raw)?.[String(sheetId)]
+    return item && typeof item === 'object' ? item : {}
+  } catch { return {} }
+}
+
+function saveYearCols(sheetId: number, value: Record<string, boolean>) {
+  try {
+    const raw = localStorage.getItem(YEAR_COLS_KEY)
+    const obj = raw ? JSON.parse(raw) : {}
+    obj[String(sheetId)] = value
+    localStorage.setItem(YEAR_COLS_KEY, JSON.stringify(obj))
+  } catch {}
+}
+
 function saveFilterCache(sheetId: number, state: FilterState) {
   filterCache.set(sheetId, state)
   try {
@@ -128,6 +150,7 @@ function saveFilterCache(sheetId: number, state: FilterState) {
       obj[k] = {
         query: v.query,
         filters: Object.fromEntries(Object.entries(v.filters).map(([ck, set]) => [ck, Array.from(set)])),
+        filterQuery: v.filterQuery,
         colorBg: Array.from(v.colorBg),
         colorFont: Array.from(v.colorFont),
         colorCol: v.colorCol,
@@ -159,6 +182,7 @@ function loadFilterCacheFromSession(sheetId: number): FilterState | undefined {
     const state: FilterState = {
       query: item.query || '',
       filters,
+      filterQuery: item.filterQuery && typeof item.filterQuery === 'object' ? item.filterQuery : {},
       colorBg: new Set(Array.isArray(item.colorBg) ? item.colorBg : []),
       colorFont: new Set(Array.isArray(item.colorFont) ? item.colorFont : []),
       colorCol: item.colorCol || null,
@@ -203,6 +227,7 @@ function loadUndoRedoFromSession(sheetId: number): { undo: UndoItem[]; redo: Und
 function viewSignature(v: {
   query: string
   filters: Record<string, Set<string>>
+  filterQuery: Record<string, string>
   colorBg: Set<string>
   colorFont: Set<string>
   colorCol: string | null
@@ -216,6 +241,7 @@ function viewSignature(v: {
   return JSON.stringify({
     q: v.query,
     f: Object.keys(v.filters).sort().map(k => [k, Array.from(v.filters[k] || []).sort()]),
+    fq: Object.keys(v.filterQuery).sort().map(k => [k, v.filterQuery[k]]).filter(([, value]) => value),
     bg: Array.from(v.colorBg).sort(),
     ft: Array.from(v.colorFont).sort(),
     cc: v.colorCol,
@@ -236,6 +262,7 @@ function payloadSignature(p: any) {
   return viewSignature({
     query: String(p?.query || ''),
     filters,
+    filterQuery: p?.filterQuery && typeof p.filterQuery === 'object' ? p.filterQuery : {},
     colorBg: new Set(Array.isArray(p?.colorBg) ? p.colorBg : []),
     colorFont: new Set(Array.isArray(p?.colorFont) ? p.colorFont : []),
     colorCol: p?.colorCol || null,
@@ -249,7 +276,7 @@ function payloadSignature(p: any) {
 }
 
 export function SheetTable({
-  sheetId, columns, conditions, readOnly, mode = 'sheet', pageId,
+  sheetId, columns, conditions, readOnly, mode = 'sheet', pageId, tabsSlot,
 }: {
   sheetId: number
   columns: Col[]
@@ -257,6 +284,7 @@ export function SheetTable({
   readOnly: boolean
   mode?: 'sheet' | 'page'
   pageId?: number
+  tabsSlot?: ReactNode
 }) {
   const isPage = mode === 'page'
   const initialFilter = loadFilterCacheFromSession(sheetId)
@@ -265,7 +293,8 @@ export function SheetTable({
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState(initialFilter?.query || '')
   const [showYear, setShowYear] = useState(initialFilter?.showYear || false)
-  const [yearCols, setYearCols] = useState<Record<string, boolean>>(initialFilter?.yearCols || {})
+  const [yearCols, setYearCols] = useState<Record<string, boolean>>(() => ({ ...loadYearCols(sheetId), ...(initialFilter?.yearCols || {}) }))
+  const [filterQuery, setFilterQuery] = useState<Record<string, string>>(initialFilter?.filterQuery || {})
   const [filters, setFilters] = useState<Record<string, Set<string>>>(initialFilter?.filters || {})
   const [colorBg, setColorBg] = useState<Set<string>>(initialFilter?.colorBg || new Set())
   const [colorFont, setColorFont] = useState<Set<string>>(initialFilter?.colorFont || new Set())
@@ -286,6 +315,7 @@ export function SheetTable({
   const [editValue, setEditValue] = useState('')
   const [formulaDraft, setFormulaDraft] = useState<string | null>(null)
   const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
+  const [saveToast, setSaveToast] = useState(false)
   const [allSelected, setAllSelected] = useState(false)
   const [history, setHistory] = useState<any[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -317,6 +347,7 @@ export function SheetTable({
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
   const draggingStartRef = useRef<{ row: number; col: number } | null>(null)
+  const didDragRef = useRef(false)
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const longPressPointRef = useRef<{ x: number; y: number } | null>(null)
 
@@ -340,7 +371,8 @@ export function SheetTable({
     setCondText(f?.condText || '')
     setCondMode(f?.condMode || 'contains')
     setShowYear(f?.showYear || false)
-    setYearCols(f?.yearCols || {})
+    setYearCols({ ...loadYearCols(sheetId), ...(f?.yearCols || {}) })
+    setFilterQuery(f?.filterQuery || {})
     setSortCol(f?.sortCol || null)
     setSortDir(f?.sortDir || 'asc')
     setScrollTop(f?.scrollTop || 0)
@@ -364,12 +396,13 @@ export function SheetTable({
     if (remoteApplyingRef.current) return
     const timer = setTimeout(() => {
       saveFilterCache(sheetId, {
-        query, filters, colorBg, colorFont, colorCol, condText, condMode,
+        query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode,
         showYear, yearCols, sortCol, sortDir, scrollTop,
       })
+      saveYearCols(sheetId, yearCols)
     }, 300)
     return () => clearTimeout(timer)
-  }, [sheetId, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir, scrollTop])
+  }, [sheetId, query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir, scrollTop])
 
   useEffect(() => {
     if (scrollRestoredRef.current) return
@@ -477,6 +510,7 @@ export function SheetTable({
     return {
       query,
       filters: Object.fromEntries(Object.entries(filters).map(([key, set]) => [key, Array.from(set)])),
+      filterQuery,
       colorBg: Array.from(colorBg),
       colorFont: Array.from(colorFont),
       colorCol,
@@ -498,13 +532,14 @@ export function SheetTable({
     remoteApplyingRef.current = true
     setQuery(String(p?.query || ''))
     setFilters(nextFilters)
+    setFilterQuery(p?.filterQuery && typeof p.filterQuery === 'object' ? p.filterQuery : {})
     setColorBg(new Set(Array.isArray(p?.colorBg) ? p.colorBg : []))
     setColorFont(new Set(Array.isArray(p?.colorFont) ? p.colorFont : []))
     setColorCol(p?.colorCol || null)
     setCondText(String(p?.condText || ''))
     setCondMode(p?.condMode || 'contains')
     setShowYear(Boolean(p?.showYear))
-    setYearCols(p?.yearCols && typeof p.yearCols === 'object' ? p.yearCols : {})
+    setYearCols(prev => ({ ...prev, ...(p?.yearCols && typeof p.yearCols === 'object' ? p.yearCols : {}) }))
     setSortCol(p?.sortCol || null)
     setSortDir(p?.sortDir === 'desc' ? 'desc' : 'asc')
     setTimeout(() => { remoteApplyingRef.current = false }, 0)
@@ -543,6 +578,7 @@ export function SheetTable({
     let timer: ReturnType<typeof setTimeout> | null = null
     let lastVersion = ''
     let lastSince = ''
+    let stuckSaving = 0
 
     async function ping() {
       try {
@@ -570,17 +606,25 @@ export function SheetTable({
             if (historyOpenRef.current) void openHistory(false)
           }
 
+          // 保存状态异常卡住时自动释放，避免实时同步被永久阻塞
+          if (savingRef.current > 0) {
+            stuckSaving += 1
+            if (stuckSaving > 8) { savingRef.current = 0; stuckSaving = 0 }
+          } else {
+            stuckSaving = 0
+          }
+
           const versionKey = String(data?.dataVersion || '')
           if (!lastVersion) {
             lastVersion = versionKey
             lastSince = versionKey.split('|')[0] || ''
           } else if (versionKey !== lastVersion) {
-            // 正在输入或保存时保留游标，下一次继续取同一批变更，不再直接跳过
+            // 正在输入或保存时保留游标，下一次继续取同一批变更
             if (!editingRef.current && savingRef.current === 0 && !undoingRef.current) {
               const changed = Array.isArray(data?.changes) ? data.changes : []
               if (changed.length) applyChangedRows(changed)
               const realCount = rowsRef.current.filter(row => !row._blank && row.id > 0).length
-              if (!changed.length || Number(data?.rowCount) !== realCount) {
+              if (!changed.length || data?.changesTruncated || Number(data?.rowCount) !== realCount) {
                 await loadAll(true, true)
               }
               lastVersion = versionKey
@@ -589,13 +633,27 @@ export function SheetTable({
           }
         }
       } catch {}
-      if (!cancelled) timer = setTimeout(ping, 3000)
+      if (!cancelled) timer = setTimeout(ping, 2000)
+    }
+
+    function pingNow() {
+      if (cancelled) return
+      if (timer) clearTimeout(timer)
+      void ping()
+    }
+
+    function onVisible() {
+      if (document.visibilityState === 'visible') pingNow()
     }
 
     void ping()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', pingNow)
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', pingNow)
       fetch(`/api/sheets/${sheetId}/live`, { method: 'DELETE' }).catch(() => {})
     }
   }, [sheetId])
@@ -604,7 +662,7 @@ export function SheetTable({
   useEffect(() => {
     if (!me) return
     const sig = viewSignature({
-      query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir,
+      query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir,
     })
     if (sig === skipSigRef.current) return
     if (!lastBroadcastSigRef.current) { lastBroadcastSigRef.current = sig; return }
@@ -618,7 +676,7 @@ export function SheetTable({
       }).catch(() => {})
     }, 400)
     return () => clearTimeout(handle)
-  }, [sheetId, me?.id, me?.role, query, filters, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir])
+  }, [sheetId, me?.id, me?.role, query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode, showYear, yearCols, sortCol, sortDir])
 
   function pushUndoSnapshot(snapshot: Row[]) {
     const item: UndoItem = { rows: snapshot }
@@ -869,6 +927,11 @@ export function SheetTable({
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
       if (query && !cols.some(c => String(r.data[c.key] ?? '').toLowerCase().includes(query.toLowerCase()))) return false
+      for (const [k, text] of Object.entries(filterQuery)) {
+        const needle = String(text || '').trim().toLowerCase()
+        if (!needle) continue
+        if (!String(r.data[k] ?? '').toLowerCase().includes(needle)) return false
+      }
       for (const [k, set] of Object.entries(filters)) {
         if (set.size === 0) continue
         const col = cols.find(c => c.key === k)
@@ -922,7 +985,7 @@ export function SheetTable({
       })
     }
     return list
-  }, [rows, query, filters, colorBg, colorFont, cols, colorCol, sortCol, sortDir])
+  }, [rows, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir])
 
   const blankRows: Row[] = useMemo(() => {
     return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
@@ -965,14 +1028,22 @@ export function SheetTable({
 
   function calcSummary(c: Col) {
     const nums: number[] = []
+    let filled = 0
     displayed.forEach(r => {
+      const raw = String(r.data[c.key] ?? '').trim()
+      if (raw !== '') filled += 1
       const n = toNum(r.data[c.key])
       if (n !== null) nums.push(n)
     })
-    const count = nums.length
-    const sum = count ? nums.reduce((a, b) => a + b, 0) : null
-    const avg = count ? sum! / count : null
-    setSummary({ label: c.label, sum, avg, count: count + 1 })
+    // 文本列也显示非空计数；只有整列都是数字时才计算求和与平均值
+    const pureNumeric = filled > 0 && nums.length === filled
+    const sum = pureNumeric ? nums.reduce((a, b) => a + b, 0) : null
+    setSummary({
+      label: c.label,
+      sum,
+      avg: pureNumeric ? sum! / nums.length : null,
+      count: filled,
+    })
   }
 
   function fmtNum(v: number | null) {
@@ -1499,6 +1570,7 @@ export function SheetTable({
   )
   const allFilterValues = openCol ? columnValues[openCol] || [] : []
   const isDateCol = (c: Col) => /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(c.label)
+  const colFiltered = (c: Col) => (filters[c.key]?.size || 0) > 0 || Boolean((filterQuery[c.key] || '').trim())
 
   const dateGroups = useMemo(() => {
     if (!openCol) return {}
@@ -1539,6 +1611,7 @@ export function SheetTable({
     if (!value.trim()) return
     // 全局查找针对全部数据，输入时自动取消可能遮挡结果的筛选
     setFilters({})
+    setFilterQuery({})
     setColorBg(new Set())
     setColorFont(new Set())
     setColorCol(null)
@@ -1551,6 +1624,7 @@ export function SheetTable({
 
   function clearAllFilters() {
     setFilters({})
+    setFilterQuery({})
     setColorBg(new Set())
     setColorFont(new Set())
     setColorCol(null)
@@ -1941,6 +2015,15 @@ export function SheetTable({
 
   useEffect(() => {
     function onGlobalKeyDown(e: KeyboardEvent) {
+      // Ctrl/Cmd + S：拦截浏览器“保存网页”，改为提交当前编辑并提示已实时保存
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (editingCell) commitCellEdit()
+        setSaveToast(true)
+        window.setTimeout(() => setSaveToast(false), 1800)
+        return
+      }
       if (editingCell) return
       if (isEditableTarget()) return
       const tag = (document.activeElement as HTMLElement)?.tagName
@@ -2097,6 +2180,7 @@ export function SheetTable({
           spellCheck={false}
         />
       </div>
+      {tabsSlot}
       <div className="toolbar flex items-center gap-2 flex-wrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm">
         <input value={query} onChange={e => handleQueryChange(e.target.value)} placeholder="查找全部内容（自动清除筛选）" className="w-56 rounded-md border border-slate-300 px-3 py-1.5 text-[14px] outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
         <label className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[14px] ${selectedCol ? 'bg-blue-50 text-blue-700' : 'bg-slate-50 text-slate-400'}`} title="先点击表头或单元格选择一列，再单独设置该列是否显示年份">
@@ -2141,7 +2225,8 @@ export function SheetTable({
 
       {summary && (
         <div className="bg-blue-50 border border-black text-sm px-3 py-1.5 rounded">
-          <strong>{summary.label}</strong>：求和 {fmtNum(summary.sum)}，平均值 {fmtNum(summary.avg)}，计数 {summary.count}
+          <strong>{summary.label}</strong>：计数 {summary.count}
+          {summary.sum !== null && `，求和 ${fmtNum(summary.sum)}，平均值 ${fmtNum(summary.avg)}`}
           <button onClick={() => setSummary(null)} className="ml-3 text-xs text-blue-600">关闭</button>
         </div>
       )}
@@ -2265,9 +2350,15 @@ export function SheetTable({
                             <span onDoubleClick={e => { e.stopPropagation(); setEditingCol(c.key) }} className="whitespace-normal break-words leading-tight">{c.label}</span>
                           )}
                           <button
-                            onClick={e => { e.stopPropagation(); setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter('') }}
-                            className="text-xs text-black bg-white border border-black rounded px-1 shrink-0"
-                          >▼</button>
+                            onClick={e => { e.stopPropagation(); setOpenCol(openCol === c.key ? null : c.key); setTab('values'); setSearchFilter(filterQuery[c.key] || '') }}
+                            title={colFiltered(c) ? '已设置筛选，点击修改' : '筛选'}
+                            className={`relative text-xs border border-black rounded px-1 shrink-0 ${colFiltered(c) ? 'bg-amber-400 text-black font-bold' : 'bg-white text-black'}`}
+                          >
+                            ▼
+                            {colFiltered(c) && (
+                              <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-red-600 ring-1 ring-white" />
+                            )}
+                          </button>
                         </div>
                         <div onMouseDown={e => startResize(c.key, e)} className="absolute right-0 top-0 h-full w-1 cursor-col-resize" />
                         {openCol === c.key && (
@@ -2294,11 +2385,32 @@ export function SheetTable({
                             )}
                             {tab === 'values' && (
                               <div>
-                                <input value={searchFilter} onChange={e => setSearchFilter(e.target.value)} placeholder="搜索所有" className="border border-black rounded text-xs w-full mb-2 px-1 py-0.5" />
+                                <input
+                                  value={filterQuery[c.key] || ''}
+                                  onChange={e => {
+                                    const value = e.target.value
+                                    setSearchFilter(value)
+                                    // 输入内容即筛选，并自动清除其他已生效的筛选条件
+                                    setFilters({})
+                                    setFilterQuery(value.trim() ? { [c.key]: value } : {})
+                                    setCondText('')
+                                    setColorBg(new Set())
+                                    setColorFont(new Set())
+                                    setQuery('')
+                                  }}
+                                  placeholder="输入名称或内容直接筛选"
+                                  className="border border-black rounded text-xs w-full mb-1 px-1 py-1"
+                                />
+                                {filterQuery[c.key] && (
+                                  <button
+                                    onClick={() => { setFilterQuery({}); setSearchFilter(''); setFilters({}) }}
+                                    className="mb-2 text-xs text-red-600"
+                                  >× 清除本列筛选</button>
+                                )}
                                 <div className="flex gap-2 text-xs mb-1">
                                   <button onClick={() => setFilters(f => ({ ...f, [c.key]: new Set(allFilterValues) }))}>全选</button>
                                   <button onClick={() => setFilters(f => ({ ...f, [c.key]: new Set() }))}>反选</button>
-                                  <button onClick={() => setFilters(f => { const n = { ...f }; delete n[c.key]; return n })}>清除</button>
+                                  <button onClick={() => { setFilters(f => { const n = { ...f }; delete n[c.key]; return n }); setFilterQuery(q => { const n = { ...q }; delete n[c.key]; return n }) }}>清除</button>
                                 </div>
                                 {isDateCol(c) ? (
                                   <div className="max-h-48 overflow-auto">
@@ -2555,6 +2667,7 @@ export function SheetTable({
                             }
                             draggingRef.current = true
                             draggingStartRef.current = { row: globalRowIdx, col: ci }
+                            didDragRef.current = false
                             document.body.style.userSelect = 'none'
                             setSelectedRow(r.id)
                             setSelectedCol(c.key)
@@ -2565,14 +2678,19 @@ export function SheetTable({
                           onMouseEnter={() => {
                             if (!draggingRef.current || !draggingStartRef.current) return
                             const s = draggingStartRef.current
+                            if (s.row !== globalRowIdx || s.col !== ci) didDragRef.current = true
                             setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
                           onMouseUp={() => {
+                            const wasDragging = draggingRef.current
                             draggingRef.current = false
                             draggingStartRef.current = null
                             document.body.style.userSelect = ''
+                            // 单击即进入编辑；拖动多选时不触发；空白行需双击才新建
+                            if (wasDragging && !didDragRef.current && !isStatusCol && !r._blank) startCellEdit(r, c.key)
                           }}
-                          onDoubleClick={() => { if (!isStatusCol) startCellEdit(r, c.key) }}
+                          onDoubleClick={() => { if (!isStatusCol && r._blank) startCellEdit(r, c.key) }}
+                          onClick={e => { e.stopPropagation() }}
                         >
                           {isStatusCol ? (
                             <select
@@ -2620,6 +2738,12 @@ export function SheetTable({
           </table>
         </div>
       </div>
+
+      {saveToast && (
+        <div className="fixed bottom-6 left-1/2 z-[120] -translate-x-1/2 rounded-full bg-slate-900/90 px-4 py-2 text-[14px] font-medium text-white shadow-lg">
+          数据已实时保存，无需手动保存
+        </div>
+      )}
 
       {actionMenu && (
         <div className="fixed inset-0 z-[90] bg-black/10" onClick={() => setActionMenu(null)} onContextMenu={e => e.preventDefault()}>
