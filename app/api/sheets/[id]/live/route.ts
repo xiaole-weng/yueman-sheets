@@ -38,6 +38,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     prisma.excelRow.aggregate({
       where: { sheetId },
       _max: { updatedAt: true },
+      _sum: { version: true },
       _count: { _all: true },
     }),
     prisma.sheetViewState.findUnique({ where: { sheetId } }),
@@ -67,13 +68,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
   }
 
-  // 管理员全部离开后释放共享视图，用户恢复自己的筛选
-  const hasAdminViewer = viewers.some(v => v.role === 'admin' || v.role === 'super_admin')
-  if (!hasAdminViewer && viewState) {
-    await prisma.sheetViewState.deleteMany({ where: { sheetId } })
-  }
-
-  const dataVersion = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}`
+  // 筛选条件和年份设置对整个工作表生效，所有查看者共享并持久保存
+  const dataVersion = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}|${agg._sum.version ?? 0}`
 
   return Response.json({
     viewers,
@@ -83,7 +79,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     historyVersion: latestHistory?.id || 0,
     changes,
     changesTruncated,
-    viewState: viewState && hasAdminViewer
+    viewState: viewState
       ? { payload: viewState.payload, updatedBy: viewState.updatedBy, updatedAt: viewState.updatedAt.getTime() }
       : null,
   }, { headers: { 'Cache-Control': 'no-store' } })
@@ -95,9 +91,5 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   if (!Number.isInteger(sheetId) || sheetId <= 0) return Response.json({ ok: true })
 
   await prisma.sheetPresence.deleteMany({ where: { sheetId, userId: user.id } })
-  const adminCount = await prisma.sheetPresence.count({
-    where: { sheetId, role: { in: ['admin', 'super_admin'] }, lastSeen: { gte: new Date(Date.now() - STALE_MS) } },
-  })
-  if (adminCount === 0) await prisma.sheetViewState.deleteMany({ where: { sheetId } })
   return Response.json({ ok: true })
 }

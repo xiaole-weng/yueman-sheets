@@ -315,7 +315,6 @@ export function SheetTable({
   const [editValue, setEditValue] = useState('')
   const [formulaDraft, setFormulaDraft] = useState<string | null>(null)
   const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
-  const [saveToast, setSaveToast] = useState(false)
   const [allSelected, setAllSelected] = useState(false)
   const [history, setHistory] = useState<any[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -348,6 +347,7 @@ export function SheetTable({
   const draggingRef = useRef(false)
   const draggingStartRef = useRef<{ row: number; col: number } | null>(null)
   const didDragRef = useRef(false)
+  const clickedSelectedRef = useRef(false)
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const longPressPointRef = useRef<{ x: number; y: number } | null>(null)
 
@@ -529,6 +529,7 @@ export function SheetTable({
       nextFilters[key] = new Set((Array.isArray(value) ? value : []).map((item: any) => String(item)))
     })
     skipSigRef.current = payloadSignature(p)
+    lastBroadcastSigRef.current = payloadSignature(p)
     remoteApplyingRef.current = true
     setQuery(String(p?.query || ''))
     setFilters(nextFilters)
@@ -579,6 +580,7 @@ export function SheetTable({
     let lastVersion = ''
     let lastSince = ''
     let stuckSaving = 0
+    let idleTicks = 0
 
     async function ping() {
       try {
@@ -595,7 +597,7 @@ export function SheetTable({
 
           const state = data?.viewState
           const updatedAt = Number(state?.updatedAt || 0)
-          if (state?.payload && state.updatedBy !== data?.me?.id && updatedAt > appliedViewRef.current) {
+          if (state?.payload && updatedAt > appliedViewRef.current) {
             appliedViewRef.current = updatedAt
             applyRemoteView(state.payload)
           }
@@ -633,6 +635,12 @@ export function SheetTable({
           }
         }
       } catch {}
+      // 兜底：空闲 60 秒后静默校验一次完整数据，避免任何增量异常导致长时间不同步
+      idleTicks += 1
+      if (idleTicks >= 30 && !editingRef.current && savingRef.current === 0) {
+        idleTicks = 0
+        if (document.visibilityState === 'visible') await loadAll(true, true)
+      }
       if (!cancelled) timer = setTimeout(ping, 2000)
     }
 
@@ -1570,7 +1578,10 @@ export function SheetTable({
   )
   const allFilterValues = openCol ? columnValues[openCol] || [] : []
   const isDateCol = (c: Col) => /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(c.label)
-  const colFiltered = (c: Col) => (filters[c.key]?.size || 0) > 0 || Boolean((filterQuery[c.key] || '').trim())
+  const colFiltered = (c: Col) =>
+    (filters[c.key]?.size || 0) > 0 ||
+    Boolean((filterQuery[c.key] || '').trim()) ||
+    (colorCol === c.key && (colorBg.size > 0 || colorFont.size > 0))
 
   const dateGroups = useMemo(() => {
     if (!openCol) return {}
@@ -1998,6 +2009,16 @@ export function SheetTable({
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); return }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); if (!readOnly) redo(); return }
 
+    // Enter / F2 进入编辑，单击选中后也能直接用键盘修改
+    if ((e.key === 'Enter' || e.key === 'F2') && !isInput && selectedRow != null && cols.length) {
+      const row = allRows.find(item => item.id === selectedRow)
+      if (row && !readOnly) {
+        e.preventDefault()
+        startCellEdit(row, selectedCol || cols[0].key)
+        return
+      }
+    }
+
     if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput) {
       if (readOnly) return
       e.preventDefault()
@@ -2015,13 +2036,12 @@ export function SheetTable({
 
   useEffect(() => {
     function onGlobalKeyDown(e: KeyboardEvent) {
-      // Ctrl/Cmd + S：拦截浏览器“保存网页”，改为提交当前编辑并提示已实时保存
+      // Ctrl/Cmd + S：拦截浏览器“保存网页”，改为把剪贴板内容粘贴到当前选中的单元格
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault()
         e.stopPropagation()
         if (editingCell) commitCellEdit()
-        setSaveToast(true)
-        window.setTimeout(() => setSaveToast(false), 1800)
+        else if (!readOnly) void pasteAtSelection()
         return
       }
       if (editingCell) return
@@ -2390,20 +2410,35 @@ export function SheetTable({
                                   onChange={e => {
                                     const value = e.target.value
                                     setSearchFilter(value)
-                                    // 输入内容即筛选，并自动清除其他已生效的筛选条件
-                                    setFilters({})
-                                    setFilterQuery(value.trim() ? { [c.key]: value } : {})
-                                    setCondText('')
-                                    setColorBg(new Set())
-                                    setColorFont(new Set())
-                                    setQuery('')
+                                    const isNameCol = /名字|姓名|名称/.test(c.label)
+                                    // 名字列按内容筛选时自动清除其他筛选；其他列保留已有条件，便于多条件组合
+                                    if (isNameCol) {
+                                      setFilters({})
+                                      setCondText('')
+                                      setColorBg(new Set())
+                                      setColorFont(new Set())
+                                      setQuery('')
+                                      setFilterQuery(value.trim() ? { [c.key]: value } : {})
+                                    } else {
+                                      setFilters(f => { const n = { ...f }; delete n[c.key]; return n })
+                                      setFilterQuery(q => {
+                                        const n = { ...q }
+                                        if (value.trim()) n[c.key] = value
+                                        else delete n[c.key]
+                                        return n
+                                      })
+                                    }
                                   }}
                                   placeholder="输入名称或内容直接筛选"
                                   className="border border-black rounded text-xs w-full mb-1 px-1 py-1"
                                 />
                                 {filterQuery[c.key] && (
                                   <button
-                                    onClick={() => { setFilterQuery({}); setSearchFilter(''); setFilters({}) }}
+                                    onClick={() => {
+                                      setFilterQuery(q => { const n = { ...q }; delete n[c.key]; return n })
+                                      setFilters(f => { const n = { ...f }; delete n[c.key]; return n })
+                                      setSearchFilter('')
+                                    }}
                                     className="mb-2 text-xs text-red-600"
                                   >× 清除本列筛选</button>
                                 )}
@@ -2668,6 +2703,8 @@ export function SheetTable({
                             draggingRef.current = true
                             draggingStartRef.current = { row: globalRowIdx, col: ci }
                             didDragRef.current = false
+                            // 记录点击前该单元格是否已被选中，用于“再次点击进入编辑”
+                            clickedSelectedRef.current = selectedRow === r.id && selectedCol === c.key
                             document.body.style.userSelect = 'none'
                             setSelectedRow(r.id)
                             setSelectedCol(c.key)
@@ -2686,8 +2723,10 @@ export function SheetTable({
                             draggingRef.current = false
                             draggingStartRef.current = null
                             document.body.style.userSelect = ''
-                            // 单击即进入编辑；拖动多选时不触发；空白行需双击才新建
-                            if (wasDragging && !didDragRef.current && !isStatusCol && !r._blank) startCellEdit(r, c.key)
+                            // 第一次点击只选中（便于复制），再次点击同一单元格才进入编辑
+                            if (wasDragging && !didDragRef.current && !isStatusCol && !r._blank && clickedSelectedRef.current) {
+                              startCellEdit(r, c.key)
+                            }
                           }}
                           onDoubleClick={() => { if (!isStatusCol && r._blank) startCellEdit(r, c.key) }}
                           onClick={e => { e.stopPropagation() }}
@@ -2738,12 +2777,6 @@ export function SheetTable({
           </table>
         </div>
       </div>
-
-      {saveToast && (
-        <div className="fixed bottom-6 left-1/2 z-[120] -translate-x-1/2 rounded-full bg-slate-900/90 px-4 py-2 text-[14px] font-medium text-white shadow-lg">
-          数据已实时保存，无需手动保存
-        </div>
-      )}
 
       {actionMenu && (
         <div className="fixed inset-0 z-[90] bg-black/10" onClick={() => setActionMenu(null)} onContextMenu={e => e.preventDefault()}>
