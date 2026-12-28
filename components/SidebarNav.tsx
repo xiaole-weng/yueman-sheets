@@ -29,7 +29,18 @@ export default function SidebarNav({ items, showAdmin }: { items: MenuItem[]; sh
 
           if (item.newTab) {
             return (
-              <a key={item.href} href={item.href} target="_blank" rel="noopener noreferrer" className={className}>
+              <a
+                key={item.href}
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={e => {
+                  // 明确在新标签页打开，避免个别浏览器在同一页签跳转
+                  e.preventDefault()
+                  window.open(item.href, '_blank', 'noopener,noreferrer')
+                }}
+                className={className}
+              >
                 {item.label}
               </a>
             )

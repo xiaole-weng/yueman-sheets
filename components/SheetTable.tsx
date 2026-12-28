@@ -917,19 +917,26 @@ export function SheetTable({
     return v ?? ''
   }
 
-  const columnValues = useMemo(() => {
-    const map: Record<string, string[]> = {}
-    if (!openCol) return map
-    cols.forEach(c => {
-      const set = new Set<string>()
-      rows.forEach(r => {
-        if (r.data.__deleted || r.data.__summary || r.data.__empty) return
-        set.add(String(r.data[c.key] ?? '').trim())
-      })
-      map[c.key] = Array.from(set).sort()
+  // 按内容筛选的候选值只取当前列真实存在的值，并统计出现次数
+  const openColValues = useMemo(() => {
+    const list: Array<{ value: string; count: number }> = []
+    if (!openCol) return list
+    const map = new Map<string, number>()
+    let emptyCount = 0
+    rows.forEach(r => {
+      if (r.data.__deleted || r.data.__summary || r.data.__empty) return
+      const raw = r.data[openCol]
+      if (raw === null || raw === undefined || typeof raw === 'object') { emptyCount += 1; return }
+      const text = String(raw).trim()
+      if (!text) { emptyCount += 1; return }
+      map.set(text, (map.get(text) || 0) + 1)
     })
-    return map
-  }, [rows, cols, openCol])
+    Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0], 'zh-CN', { numeric: true }))
+      .forEach(([value, count]) => list.push({ value, count }))
+    if (emptyCount) list.unshift({ value: '', count: emptyCount })
+    return list
+  }, [rows, openCol])
 
   const displayed = useMemo(() => {
     let list = rows.filter(r => {
@@ -1573,10 +1580,8 @@ export function SheetTable({
     window.addEventListener('mouseup', onUp)
   }
 
-  const filterValues = (openCol ? columnValues[openCol] || [] : []).filter(v =>
-    !searchFilter || v.includes(searchFilter)
-  )
-  const allFilterValues = openCol ? columnValues[openCol] || [] : []
+  const filterValues = openColValues.filter(item => !searchFilter || item.value.includes(searchFilter))
+  const allFilterValues = openColValues.filter(item => item.value !== '').map(item => item.value)
   const isDateCol = (c: Col) => /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(c.label)
   const colFiltered = (c: Col) =>
     (filters[c.key]?.size || 0) > 0 ||
@@ -2162,9 +2167,9 @@ export function SheetTable({
           {viewers.map(viewer => (
             <span key={viewer.userId} className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5">
               <span className={`w-1.5 h-1.5 rounded-full ${viewer.role === 'user' ? 'bg-green-500' : 'bg-blue-500'}`} />
-              <span className="font-medium">{viewer.username}</span>
-              {viewer.role !== 'user' && (
-                <span className="text-[11px] text-blue-600">（{viewer.role === 'super_admin' ? '超级管理员' : '管理员'}）</span>
+              <span className="font-medium">{viewer.role === 'super_admin' ? '管理员' : viewer.username}</span>
+              {viewer.role !== 'user' && viewer.role !== 'super_admin' && (
+                <span className="text-[11px] text-blue-600">（管理员）</span>
               )}
               {me?.id === viewer.userId && <span className="text-[11px] text-slate-400">我</span>}
             </span>
@@ -2491,14 +2496,15 @@ export function SheetTable({
                                   </div>
                                 ) : (
                                   <div className="max-h-48 overflow-auto">
-                                    {filterValues.slice(0, 200).map(v => (
-                                      <label key={v} className="flex items-center gap-1 text-xs py-0.5">
-                                        <input type="checkbox" checked={(filters[c.key] || new Set()).has(v)} onChange={e => setFilters(f => {
+                                    {filterValues.slice(0, 300).map(item => (
+                                      <label key={item.value || '(空)'} className="flex items-center gap-1 text-xs py-0.5">
+                                        <input type="checkbox" checked={(filters[c.key] || new Set()).has(item.value)} onChange={e => setFilters(f => {
                                           const set = new Set(f[c.key] || [])
-                                          if (e.target.checked) set.add(v); else set.delete(v)
+                                          if (e.target.checked) set.add(item.value); else set.delete(item.value)
                                           return { ...f, [c.key]: set }
                                         })} />
-                                        <span>{v || '(空)'}</span>
+                                        <span className="flex-1 truncate">{item.value || '(空)'}</span>
+                                        <span className="text-gray-400">({item.count})</span>
                                       </label>
                                     ))}
                                   </div>
