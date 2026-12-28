@@ -320,6 +320,8 @@ export function SheetTable({
   const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
   // 新录入的行在筛选状态下也临时显示
   const [pinnedIds, setPinnedIds] = useState<Set<number>>(new Set())
+  // 空白行录入的内容先本地渲染，等服务端建行返回后再切换到真实行，避免回车后单元格瞬间空白（闪烁）
+  const [pendingBlank, setPendingBlank] = useState<Record<number, Record<string, any>>>({})
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState(initialFilter?.query || '')
   const [showYear, setShowYear] = useState(initialFilter?.showYear || false)
@@ -943,21 +945,32 @@ export function SheetTable({
     try {
       if (row._blank) {
         if (value === '' || value == null) return
-        const res = await fetch('/api/rows', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sheetId, data: next.data }),
-        })
-        const data: any = await res.json().catch(() => ({}))
-        if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
-        const nextRows = [...rowsRef.current, data.row]
-        updateRows(nextRows)
-        setPinnedIds(prev => new Set(prev).add(data.row.id))
-        const undoItem = pushUndoSnapshot(prevSnapshot)
-        await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([data.row.id]), undoItem)
-        setSelectedRow(data.row.id)
-        setSelectedCol(key)
-        return
+        // 建行请求返回前先用临时数据渲染这一虚拟行，避免回车后内容先消失再出现
+        setPendingBlank(prev => ({ ...prev, [row.id]: next.data }))
+        try {
+          const res = await fetch('/api/rows', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sheetId, data: next.data }),
+          })
+          const data: any = await res.json().catch(() => ({}))
+          if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
+          const nextRows = [...rowsRef.current, data.row]
+          updateRows(nextRows)
+          setPinnedIds(prev => new Set(prev).add(data.row.id))
+          const undoItem = pushUndoSnapshot(prevSnapshot)
+          setSelectedRow(data.row.id)
+          setSelectedCol(key)
+          await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([data.row.id]), undoItem)
+          return
+        } finally {
+          setPendingBlank(prev => {
+            if (prev[row.id] === undefined) return prev
+            const copy = { ...prev }
+            delete copy[row.id]
+            return copy
+          })
+        }
       }
 
       const undoItem = pushUndoSnapshot(prevSnapshot)
@@ -1170,7 +1183,10 @@ export function SheetTable({
 
   const displayed = useMemo(() => {
     // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”
-    let list = rows.filter(r => pinnedIds.has(r.id) || passesFilters(r))
+    let list = rows.filter(r => {
+      if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
+      return pinnedIds.has(r.id) || passesFilters(r)
+    })
     if (sortCol) {
       const col = cols.find(c => c.key === sortCol)
       const isDate = col && /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
@@ -1189,7 +1205,8 @@ export function SheetTable({
     const editingRowId = editingCellRef.current?.rowId
     if (editingRowId != null && !list.some(r => r.id === editingRowId)) {
       const editingRow = rows.find(r => r.id === editingRowId)
-      if (editingRow) list = [editingRow, ...list]
+      // 已删除的行不能再因为“正在编辑”被塞回列表
+      if (editingRow && !editingRow.data.__deleted && !editingRow.data.__summary && !editingRow.data.__empty) list = [editingRow, ...list]
     }
     return list
   }, [rows, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir, pinnedIds])
@@ -1200,14 +1217,18 @@ export function SheetTable({
   }, [query, filters, colorBg, colorFont, condText, condMode, sortCol, sortDir])
 
   const blankRows: Row[] = useMemo(() => {
-    return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
-      id: -(i + 1),
-      rowIndex: displayed.length + i + 1,
-      data: Object.fromEntries(cols.map(c => [c.key, ''])),
-      version: 0,
-      _blank: true,
-    }))
-  }, [displayed.length, cols])
+    return Array.from({ length: BLANK_COUNT }).map((_, i) => {
+      const id = -(i + 1)
+      const pending = pendingBlank[id]
+      return {
+        id,
+        rowIndex: displayed.length + i + 1,
+        data: { ...Object.fromEntries(cols.map(c => [c.key, ''])), ...(pending || {}) },
+        version: 0,
+        _blank: true,
+      }
+    })
+  }, [displayed.length, cols, pendingBlank])
 
   // 列表结构变化（筛选/同步增删行）后，旧的选区索引可能已指向别的行，统一重置到当前选中单元格
   useEffect(() => {
@@ -1329,6 +1350,13 @@ export function SheetTable({
     const undoItem = pushUndoSnapshot(prev)
     const next = prev.map(r => targetIds.has(r.id) ? { ...r, data: { ...r.data, __deleted: true } } : r)
     updateRows(next)
+    // 删除的行不能继续留在“新录入临时显示”名单里，否则筛选状态下会残留
+    setPinnedIds(prev => {
+      if (!Array.from(targetIds).some(id => prev.has(id))) return prev
+      const copy = new Set(prev)
+      targetIds.forEach(id => copy.delete(id))
+      return copy
+    })
     await logSheetHistory('delete-rows', prev, next, targetIds, undoItem)
     const updates = next.filter(row => targetIds.has(row.id)).map(row => ({ id: row.id, data: row.data }))
     savingRef.current += 1
