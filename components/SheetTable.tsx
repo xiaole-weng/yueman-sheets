@@ -1129,6 +1129,20 @@ export function SheetTable({
     }))
   }, [displayed.length, cols])
 
+  // 列表结构变化（筛选/同步增删行）后，旧的选区索引可能已指向别的行，统一重置到当前选中单元格
+  useEffect(() => {
+    setRangeSel(prev => {
+      if (!prev) return prev
+      const rIdx = selectedRow != null ? allRows.findIndex(r => r.id === selectedRow) : -1
+      const cIdx = selectedCol ? cols.findIndex(c => c.key === selectedCol) : -1
+      if (rIdx < 0 || cIdx < 0) return null
+      const single = { rowA: rIdx, rowB: rIdx, colA: cIdx, colB: cIdx }
+      if (prev.rowA === rIdx && prev.rowB === rIdx && prev.colA === cIdx && prev.colB === cIdx) return prev
+      if (prev.rowA !== prev.rowB || prev.colA !== prev.colB) return single
+      return single
+    })
+  }, [displayed.length, selectedRow, selectedCol])
+
   const allRows = [...displayed, ...blankRows]
   const totalH = allRows.length * ROW_H
   const start = Math.max(0, Math.floor(scrollTop / ROW_H) - 8)
