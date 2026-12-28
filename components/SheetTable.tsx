@@ -318,6 +318,8 @@ export function SheetTable({
   const initialFilter = loadFilterCacheFromSession(sheetId)
   const [cols, setCols] = useState<Col[]>(() => loadColsCache(sheetId) || normalizeCols(columns))
   const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
+  // 新录入的行在筛选状态下也临时显示
+  const [pinnedIds, setPinnedIds] = useState<Set<number>>(new Set())
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState(initialFilter?.query || '')
   const [showYear, setShowYear] = useState(initialFilter?.showYear || false)
@@ -948,6 +950,7 @@ export function SheetTable({
         if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
         const nextRows = [...rowsRef.current, data.row]
         updateRows(nextRows)
+        setPinnedIds(prev => new Set(prev).add(data.row.id))
         const undoItem = pushUndoSnapshot(prevSnapshot)
         await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([data.row.id]), undoItem)
         setSelectedRow(data.row.id)
@@ -1164,7 +1167,8 @@ export function SheetTable({
   }, [openColRows, openCol])
 
   const displayed = useMemo(() => {
-    let list = rows.filter(r => passesFilters(r))
+    // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”
+    let list = rows.filter(r => pinnedIds.has(r.id) || passesFilters(r))
     if (sortCol) {
       const col = cols.find(c => c.key === sortCol)
       const isDate = col && /日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(col.label)
@@ -1186,7 +1190,12 @@ export function SheetTable({
       if (editingRow) list = [editingRow, ...list]
     }
     return list
-  }, [rows, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir])
+  }, [rows, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir, pinnedIds])
+
+  // 用户主动改变筛选条件后，取消临时保留显示
+  useEffect(() => {
+    setPinnedIds(prev => (prev.size ? new Set<number>() : prev))
+  }, [query, filters, colorBg, colorFont, condText, condMode, sortCol, sortDir])
 
   const blankRows: Row[] = useMemo(() => {
     return Array.from({ length: BLANK_COUNT }).map((_, i) => ({
