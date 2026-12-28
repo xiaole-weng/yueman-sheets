@@ -959,13 +959,30 @@ export function SheetTable({
       const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
       updateRows(nextRows)
       await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]), undoItem)
-      const res = await fetch(`/api/rows/${row.id}`, {
+      // 版本冲突时自动取最新版本重试，以本次输入为准，不打断输入
+      let res = await fetch(`/api/rows/${row.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ data: next.data, version: row.version }),
       })
-      const data: any = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data?.error === '冲突' ? '该行刚被其他人修改，请刷新后再试' : data?.error || '保存失败')
+      let data: any = await res.json().catch(() => ({}))
+      let retry = 0
+      while (!res.ok && data?.error === '冲突' && retry < 2) {
+        retry += 1
+        const latestRes = await fetch(`/api/rows/${row.id}`)
+        const latest: any = latestRes.ok ? await latestRes.json().catch(() => ({})) : {}
+        const base = latest?.row?.data || {}
+        res = await fetch(`/api/rows/${row.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            data: { ...base, [key]: (next.data as any)[key] },
+            version: latest?.row?.version ?? row.version,
+          }),
+        })
+        data = await res.json().catch(() => ({}))
+      }
+      if (!res.ok) throw new Error(data?.error || '保存失败')
       if (data.row) updateRows(rowsRef.current.map(r => r.id === data.row.id ? { ...r, data: data.row.data, version: data.row.version } : r))
     } catch (e: any) {
       alert(e?.message || '保存失败，请重试')
@@ -1994,13 +2011,29 @@ export function SheetTable({
         const nextRows = prev.map(item => item.id === row.id ? { ...item, data: nextData } : item)
         updateRows(nextRows)
         await logSheetHistory('edit-cell', prev, nextRows, new Set([row.id]), undoItem)
-        const res = await fetch(`/api/rows/${row.id}`, {
+        let res = await fetch(`/api/rows/${row.id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ data: nextData, version: row.version }),
         })
-        const data: any = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(data?.error === '冲突' ? '该行刚被其他人修改，请重新打开后再试' : data?.error || '保存失败')
+        let data: any = await res.json().catch(() => ({}))
+        let retry = 0
+        while (!res.ok && data?.error === '冲突' && retry < 2) {
+          retry += 1
+          const latestRes = await fetch(`/api/rows/${row.id}`)
+          const latest: any = latestRes.ok ? await latestRes.json().catch(() => ({})) : {}
+          const base = latest?.row?.data || {}
+          res = await fetch(`/api/rows/${row.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              data: { ...base, ...nextData },
+              version: latest?.row?.version ?? row.version,
+            }),
+          })
+          data = await res.json().catch(() => ({}))
+        }
+        if (!res.ok) throw new Error(data?.error || '保存失败')
         if (data.row) updateRows(rowsRef.current.map(item => item.id === data.row.id ? data.row : item))
       }
       setMobileEdit(null)

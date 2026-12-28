@@ -2,6 +2,18 @@ import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
 import { requireUser, canEdit } from '@/lib/auth'
 
+export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
+  await requireUser()
+  const id = Number(params.id)
+  if (!Number.isInteger(id) || id <= 0) return Response.json({ error: '参数错误' }, { status: 400 })
+  const row = await prisma.excelRow.findUnique({
+    where: { id },
+    select: { id: true, rowIndex: true, data: true, version: true },
+  })
+  if (!row) return Response.json({ error: '不存在' }, { status: 404 })
+  return Response.json({ row }, { headers: { 'Cache-Control': 'no-store' } })
+}
+
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const id = Number(params.id)
