@@ -68,6 +68,15 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   // 筛选条件和年份设置对整个工作表生效，所有查看者共享并持久保存
   const dataVersion = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}|${agg._sum.version ?? 0}`
 
+  // 正在编辑的单元格内容：SSE 断线时这里也能把“对方正在打的字”带回来
+  let drafts: any[] = []
+  try {
+    drafts = await prisma.sheetDraft.findMany({
+      where: { sheetId },
+      select: { rowId: true, colKey: true, value: true, updatedBy: true },
+    })
+  } catch {}
+
   return Response.json({
     viewers,
     me: { id: user.id, username: user.username, role: user.role },
@@ -76,6 +85,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     historyVersion: latestHistory?.id || 0,
     changes,
     changesTruncated,
+    drafts,
     viewState: viewState
       ? { payload: viewState.payload, updatedBy: viewState.updatedBy, updatedAt: viewState.updatedAt.getTime() }
       : null,

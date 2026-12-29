@@ -807,6 +807,18 @@ export function SheetTable({
           if (data?.me) {
             setMe(prev => prev && prev.id === data.me.id && prev.role === data.me.role ? prev : data.me)
           }
+          // 轮询兜底时也同步“对方正在打的字”，SSE 断线也不会看不到
+          {
+            const draftList = Array.isArray(data?.drafts) ? data.drafts : []
+            const myId = meRef.current?.id
+            const nextDrafts: Record<string, string> = {}
+            draftList.forEach((item: any) => {
+              if (myId != null && Number(item?.updatedBy) === myId) return
+              const t = String(item?.value ?? '')
+              if (t) nextDrafts[`${item.rowId}:${item.colKey}`] = t
+            })
+            setRemoteDrafts(prev => (JSON.stringify(prev) === JSON.stringify(nextDrafts) ? prev : nextDrafts))
+          }
 
           const state = data?.viewState
           if (state?.payload) applyRemoteViewIfNewer(state)
@@ -1753,7 +1765,8 @@ export function SheetTable({
     const colKey = selectedColRef.current || cols[0]?.key
     if (!colKey) return
     const now = new Date()
-    const text = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`
+    // 单元格里存完整日期（含年份），跨年后不会出错；菜单按钮上只提示 月/日
+    const text = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`
     const targets: Row[] = []
     if (rangeSel) {
       const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
@@ -2133,6 +2146,9 @@ export function SheetTable({
 
   function handleQueryChange(value: string) {
     setQuery(value)
+    // 结果变少后原来的滚动位置会被压到底部，看起来像“直接跳到最后一行的搜索结果”，这里回到顶部
+    setScrollTop(0)
+    if (boxRef.current) boxRef.current.scrollTop = 0
     if (!value.trim()) return
     // 全局查找针对全部数据，输入时自动取消可能遮挡结果的筛选
     setFilters({})
@@ -2148,6 +2164,8 @@ export function SheetTable({
   }
 
   function clearAllFilters() {
+    setScrollTop(0)
+    if (boxRef.current) boxRef.current.scrollTop = 0
     setFilters({})
     setFilterQuery({})
     setColorBg(new Set())
@@ -2190,7 +2208,7 @@ export function SheetTable({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ rowId, colKey, value }),
       }).catch(() => {})
-    }, 180)
+    }, 120)
   }
 
   // 提交/取消编辑后清掉这条草稿，别人就不会一直看到“编辑中”的旧文字
