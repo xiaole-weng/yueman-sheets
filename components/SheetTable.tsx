@@ -1019,6 +1019,23 @@ export function SheetTable({
     }
   }, [sheetId])
 
+  // 导出 Excel 时把当前筛选/排序一起带上（下载按钮读这个值拼 URL），保证导出结果与网页看到的一致
+  useEffect(() => {
+    try {
+      const activeCols = Object.keys(filters).filter(k => filters[k] && filters[k].size)
+      const params = new URLSearchParams()
+      if (activeCols.length === 1) {
+        params.set('filterCol', activeCols[0])
+        params.set('filterValues', Array.from(filters[activeCols[0]]).join('\u0001'))
+      }
+      if (sortCol) {
+        params.set('sortCol', sortCol)
+        params.set('sortDir', sortDir)
+      }
+      sessionStorage.setItem(`sheet_export_qs_${sheetId}`, params.toString())
+    } catch {}
+  }, [sheetId, filters, sortCol, sortDir])
+
   useEffect(() => {
     if (!me) return
     const sig = viewSignature({
@@ -1027,6 +1044,9 @@ export function SheetTable({
     if (sig === skipSigRef.current) return
     if (!lastBroadcastSigRef.current) { lastBroadcastSigRef.current = sig; return }
     if (sig === lastBroadcastSigRef.current) return
+    // 自己正在改筛选（比如在“查找”框里打字）时立刻打上时间戳：
+    // 否则服务端把我们上一次推送的旧视图回推回来，会把正在输入的文字覆盖掉（闪一下、字没了）
+    localViewAtRef.current = Date.now()
     const handle = setTimeout(() => {
       lastBroadcastSigRef.current = sig
       localViewAtRef.current = Date.now()
@@ -2280,8 +2300,8 @@ export function SheetTable({
       const el = boxRef.current
       if (!el) return
       const max = Math.max(0, el.scrollHeight - el.clientHeight)
-      // 表头高 40；内容行数 × 行高 = 内容底部；再往下留 15 行空白行
-      const contentBottom = 40 + (displayedCountRef.current + 15) * ROW_H
+      // 表头高 40；内容行数 × 行高 = 内容底部；再往下留 10 行空白行
+      const contentBottom = 40 + (displayedCountRef.current + 10) * ROW_H
       const target = Math.max(0, Math.min(max, contentBottom - el.clientHeight))
       el.scrollTop = target
       setScrollTop(target)

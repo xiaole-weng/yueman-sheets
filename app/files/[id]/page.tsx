@@ -118,7 +118,8 @@ export default function FileDetailPage() {
   const sheets = Array.isArray(file.sheets) ? file.sheets : []
   const sheet = sheets.find((s: any) => s.id === sheetId)
   const page = pages.find(p => p.id === activePage)
-  const canEditFile = meRole === 'super_admin' || (meId !== null && file.ownerId === meId)
+  // 只有文件所有者本人可以编辑；管理员/超级管理员只能查看、筛选，不能改用户数据
+  const canEditFile = meId !== null && file.ownerId === meId
 
   const parseColumns = (cols: any) => {
     if (Array.isArray(cols)) return cols
@@ -182,7 +183,19 @@ export default function FileDetailPage() {
           <div className="mb-0.5 text-xs font-medium uppercase tracking-wider text-slate-400">当前工作簿</div>
           <h1 className="truncate text-[14px] font-semibold text-slate-800">{file.fileName}</h1>
         </div>
-        <a href={`/api/export/${id}`} className="ml-4 shrink-0 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-[14px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100">导出 Excel</a>
+        <button
+          type="button"
+          onClick={() => {
+            // 带上表格当前的筛选/排序条件，导出结果和网页上看到的一致
+            let qs = ''
+            try {
+              const sheetId = file.sheets?.[0]?.id
+              qs = (sheetId && sessionStorage.getItem(`sheet_export_qs_${sheetId}`)) || ''
+            } catch {}
+            window.location.href = `/api/export/${id}${qs ? `?${qs}` : ''}`
+          }}
+          className="ml-4 shrink-0 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-[14px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100"
+        >导出 Excel</button>
       </div>
 
       {file.parseStatus === 'parsing' && <div className="text-sm text-blue-600">正在解析…</div>}

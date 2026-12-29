@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireUser } from '@/lib/auth'
+import { requireUser, canEdit } from '@/lib/auth'
 
 export async function POST(req: NextRequest) {
   const user = await requireUser()
@@ -18,11 +18,9 @@ export async function POST(req: NextRequest) {
     include: { file: true },
   })
   if (!sheet) return Response.json({ error: '工作表不存在' }, { status: 404 })
-  if (user.role === 'user' && sheet.file?.ownerId !== user.id) {
-    return Response.json({ error: '无权限' }, { status: 403 })
-  }
-  if (user.role === 'admin' && sheet.file?.ownerId !== user.id) {
-    return Response.json({ error: '管理员无权修改用户文件' }, { status: 403 })
+  // 只有文件所有者本人能改数据；管理员/超级管理员只能查看
+  if (!canEdit(user, sheet.file?.ownerId)) {
+    return Response.json({ error: '无权限修改该用户数据' }, { status: 403 })
   }
 
   const maxAgg = await prisma.excelRow.aggregate({

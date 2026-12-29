@@ -49,7 +49,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     include: { sheets: { orderBy: { sortOrder: 'asc' } } },
   })
   if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
-  if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
+  // 管理员/超级管理员只读查看，同样允许导出（不能修改，但可以下载查看）
 
   const lower = file.fileName.toLowerCase()
   if (file.fileType === 'zip' || lower.endsWith('.zip')) {
@@ -139,13 +139,23 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     }
 
     // 写数据行（含样式）
+    // 网页上带 ✅/❌/🟢 下拉的列，导出时也带上下拉（数据验证），保持和网页一致
+    const STATUS_EMOJIS = new Set(['✅', '❌', '🟢'])
+    const statusCols = new Set(
+      cols
+        .filter(c => outRows.some(({ data }) => STATUS_EMOJIS.has(String(data[c.key] ?? '').trim())))
+        .map(c => c.key),
+    )
     for (const { data } of outRows) {
       const row = ws.addRow(cols.map(c => cellToExport(data[c.key] ?? '')))
       const styles = (data.__styles || {}) as Record<string, any>
       cols.forEach((c, idx) => {
+        const cell = row.getCell(idx + 1)
+        if (statusCols.has(c.key)) {
+          cell.dataValidation = { type: 'list', allowBlank: true, formulae: ['"✅,❌,🟢"'] }
+        }
         const st = styles[c.key]
         if (!st) return
-        const cell = row.getCell(idx + 1)
         if (st.font) {
           cell.font = { ...(cell.font || {}), color: { argb: toArgb(st.font) } }
         }
@@ -196,11 +206,21 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       })
     }
 
-    // 自动筛选（打开表头筛选下拉）
+    // 自动筛选（打开表头筛选下拉），并把网页上当前的筛选条件一起写进去
     try {
-      const lastCol = cols.length ? colKeyToLetter(cols[cols.length - 1].key) : 'A'
       const lastRow = Math.max(1, outRows.length + 1)
-      ws.autoFilter = `A1:${lastCol}${lastRow}`
+      const lastColIdx = Math.max(0, cols.length - 1)
+      const filterIdx = filterCol ? cols.findIndex(c => c.key === filterCol) : -1
+      if (filterIdx >= 0 && filterValuesRaw) {
+        const values = filterValuesRaw.split('\u0001').filter(v => v !== '')
+        ws.autoFilter = {
+          from: { row: 1, column: 1 },
+          to: { row: lastRow, column: lastColIdx + 1 },
+          columns: [{ colId: filterIdx + 1, filterButton: true, filters: values }],
+        } as any
+      } else {
+        ws.autoFilter = `A1:${colKeyToLetter(cols[lastColIdx].key)}${lastRow}`
+      }
     } catch {}
 
     ws.commit()

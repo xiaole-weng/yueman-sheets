@@ -53,7 +53,7 @@ export async function requireUser() {
 }
 
 export function canEdit(user: SessionUser, ownerId?: number | null) {
-  if (user.role === 'super_admin') return true
+  // 管理员/超级管理员只做查看与筛选，不允许改别人的表格数据
   return ownerId === user.id
 }
 
