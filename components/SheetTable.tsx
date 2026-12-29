@@ -775,6 +775,9 @@ export function SheetTable({
     if (!changed.length) return
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
     let touched = false
+    // 别人新加的行：即使当前有筛选/查找条件、这一行不匹配，也要先显示出来，
+    // 否则用户刚输入的内容在管理员这边完全看不到
+    const addedIds: number[] = []
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
     let orderChanged = false
     changed.forEach(item => {
@@ -804,8 +807,16 @@ export function SheetTable({
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version, _renderKey: replacedRenderKey })
+      if (!existing) addedIds.push(item.id)
     })
     if (!touched) return
+    if (addedIds.length) {
+      setPinnedIds(prev => {
+        const s = new Set(prev)
+        addedIds.forEach(id => s.add(id))
+        return s
+      })
+    }
     const nextRows = orderChanged
       ? Array.from(byId.values()).sort((a, b) => a.rowIndex - b.rowIndex)
       : Array.from(byId.values())
@@ -1187,11 +1198,15 @@ export function SheetTable({
           const mergedData: any = { ...realRow.data, ...next.data }
           delete mergedData.__deleted
           realRow.data = mergedData
-          const base = inList
-            ? rowsRef.current.map(r => r.id === row.id ? realRow : r)
-            : [...rowsRef.current, realRow]
-          const nextRows = base.some(r => r.id === realRow.id) ? base : [...base, realRow]
-          nextRows.sort((a, b) => a.rowIndex - b.rowIndex)
+          // 去掉临时行；如果这条真实行已经在列表里（建行请求先返回过），就原地更新，
+          // 绝不能再追加一条同 id 的行，否则同一行会渲染两遍、看着就是一闪
+          const hasReal = rowsRef.current.some(r => r.id === realRow.id)
+          const base = rowsRef.current
+            .filter(r => r.id !== row.id)
+            .map(r => r.id === realRow.id ? { ...realRow, _renderKey: r._renderKey ?? realRow._renderKey } : r)
+          if (!hasReal) base.push(realRow)
+          base.sort((a, b) => a.rowIndex - b.rowIndex)
+          const nextRows = base
           updateRows(nextRows)
           // 真实行已在列表里，立刻清掉占位数据，否则虚拟行和真实行会同时显示同一内容再消失（闪烁）
           setPendingBlank(prev => {
@@ -1264,13 +1279,11 @@ export function SheetTable({
       }
       if (!res.ok) throw new Error(data?.error || '保存失败')
       if (data.row) {
-        // 内容没变时只更新版本号，不再触发整表重渲染（少一次渲染就不会闪）
+        // 只同步版本号，绝不用服务端返回的整行覆盖本地。
+        // 同一行连续改多个格子时几个保存请求同时在飞、返回顺序不定，
+        // 用“当时的整行内容”覆盖本地会把刚输入的另一格抹掉（闪一下、内容消失）。
         const target = rowsRef.current.find(r => r.id === data.row.id)
-        if (target && JSON.stringify(target.data) === JSON.stringify(data.row.data)) {
-          target.version = data.row.version
-        } else {
-          updateRows(rowsRef.current.map(r => r.id === data.row.id ? { ...r, data: data.row.data, version: data.row.version } : r))
-        }
+        if (target) target.version = Math.max(target.version ?? 1, data.row.version ?? 1)
       }
     } catch (e: any) {
       alert(e?.message || '保存失败，请重试')
