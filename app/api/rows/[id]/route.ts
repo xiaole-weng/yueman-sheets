@@ -26,10 +26,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return Response.json({ error: '无权限' }, { status: 403 })
   }
 
-  const { data, version } = await req.json()
-  if (version !== old.version) {
-    return Response.json({ error: '冲突' }, { status: 409 })
-  }
+  const body: any = await req.json().catch(() => ({}))
+  const { data, version, colKey, value } = body || {}
 
   await prisma.recordHistory.create({
     data: {
@@ -40,6 +38,22 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       reason: 'edit',
     },
   })
+
+  // 单元格级保存：只把这一格合并进数据库里的最新内容。
+  // 同一行快速连续编辑多个格子时，如果各自提交整行快照，先到的请求会把后改的格子覆盖掉，
+  // 表现为“有的单元格有内容、有的没保存”，所以这里按格子合并、不做整行覆盖。
+  if (typeof colKey === 'string' && colKey) {
+    const merged = { ...((old.data as any) || {}), [colKey]: value }
+    const row = await prisma.excelRow.update({
+      where: { id },
+      data: { data: merged, version: old.version + 1 },
+    })
+    return Response.json({ row })
+  }
+
+  if (version !== old.version) {
+    return Response.json({ error: '冲突' }, { status: 409 })
+  }
 
   const row = await prisma.excelRow.update({
     where: { id },

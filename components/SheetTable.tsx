@@ -452,6 +452,9 @@ export function SheetTable({
   const remoteApplyingRef = useRef(false)
   const editingRef = useRef(false)
   const editingCellRef = useRef<{ rowId: number; colKey: string } | null>(null)
+  // 输入框里“当前真实内容”的引用：受控状态在快速连续点击时可能还是旧值，
+  // 提交时永远以这个 ref 为准，保证正在编辑的字符不会因为节点切换/状态延迟而丢掉
+  const editValueRef = useRef('')
   const savingRef = useRef(0)
   // 提交锁：避免回车 + blur 重复提交导致重复建行
   const commitGuardRef = useRef('')
@@ -843,8 +846,11 @@ export function SheetTable({
             setRemoteDrafts(prev => (JSON.stringify(prev) === JSON.stringify(nextDrafts) ? prev : nextDrafts))
           }
 
-          const state = data?.viewState
-          if (state?.payload) applyRemoteViewIfNewer(state)
+          // 同步共享筛选：这一步出错不能影响下面的数据同步（否则整段同步会被跳过，看起来就是“对方改了但我没更新”）
+          try {
+            const state = data?.viewState
+            if (state?.payload) applyRemoteViewIfNewer(state)
+          } catch {}
 
           const historyVersion = Number(data?.historyVersion || 0)
           if (historyVersion > historyVersionRef.current) {
@@ -1197,12 +1203,18 @@ export function SheetTable({
       updateRows(nextRows)
       // 改完的内容在当前筛选下即使不再匹配也先保留显示，避免“刚改完的行直接消失、要清筛选才找得到”
       setPinnedIds(prev => (prev.has(row.id) ? prev : new Set(prev).add(row.id)))
-      await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]), undoItem)
-      // 版本冲突时自动取最新版本重试，以本次输入为准，不打断输入
+      // 记录历史不阻塞保存：慢的时候一次要好几秒，会拖慢连续录入
+      void logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]), undoItem)
+      // 只提交“这一格”的改动（colKey/value），由服务端合并到最新行数据里。
+      // 之前提交整行的旧快照，同一行连续快速编辑多个单元格时，先发的请求会把后改的格子覆盖掉，
+      // 表现为“有的单元格有内容、有的没保存”。
       let res = await fetch(`/api/rows/${row.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data: next.data, version: row.version }),
+        body: JSON.stringify(next.data.__deleted
+          // 整行已清空要删除这一行：必须提交整行数据（带删除标记），不能只合并单格
+          ? { data: next.data, version: row.version }
+          : { data: next.data, version: row.version, colKey: key, value: next.data[key] }),
       })
       let data: any = await res.json().catch(() => ({}))
       let retry = 0
@@ -2218,8 +2230,8 @@ export function SheetTable({
       const el = boxRef.current
       if (!el) return
       const max = Math.max(0, el.scrollHeight - el.clientHeight)
-      // 表头高 40；内容行数 × 行高 = 内容底部；再往下留 3 行空白行
-      const contentBottom = 40 + (displayedCountRef.current + 3) * ROW_H
+      // 表头高 40；内容行数 × 行高 = 内容底部；再往下留 15 行空白行
+      const contentBottom = 40 + (displayedCountRef.current + 15) * ROW_H
       const target = Math.max(0, Math.min(max, contentBottom - el.clientHeight))
       el.scrollTop = target
       setScrollTop(target)
@@ -2348,6 +2360,7 @@ export function SheetTable({
   // 下一次直接输入时不会把上一次的内容接在后面
   useLayoutEffect(() => {
     if (editingCell) return
+    editValueRef.current = ''
     const el = captureRef.current
     if (el && el.value) el.value = ''
   }, [editingCell])
@@ -2400,6 +2413,7 @@ export function SheetTable({
     }
     editingCellRef.current = { rowId: target.id, colKey }
     setEditingCell({ rowId: target.id, colKey })
+    editValueRef.current = initial ?? String(target.data[colKey] ?? '')
     setEditValue(initial ?? String(target.data[colKey] ?? ''))
     lastSentDraftRef.current = ''
     // 编辑框就是选中单元格上那个输入框（不重新创建）：把当前内容/首个字符放进去并聚焦，进入编辑时不会闪
@@ -2437,7 +2451,7 @@ export function SheetTable({
     const inputEl = rootRef.current?.querySelector(
       `input[data-row-id="${editingCell.rowId}"][data-col-key="${editingCell.colKey}"]`,
     ) as HTMLInputElement | null
-    const finalValue = inputEl ? inputEl.value : editValue
+    const finalValue = inputEl ? inputEl.value : (editValueRef.current ?? editValue)
     // 注意：这里不能立刻清空输入框，否则会出现“先变空再显示”的一帧闪烁，
     // 统一在编辑器关闭后的 layout effect 里清（那时输入框已经透明，看不见）
     lastSentDraftRef.current = ''
@@ -2905,6 +2919,7 @@ export function SheetTable({
   // 编辑中：内容变化即时同步给别人（拼音组合中的半截拼音不推）
   function handleEditorChange(e: React.ChangeEvent<HTMLInputElement>, row: Row, colKey: string) {
     if ((e.nativeEvent as any).isComposing || composingRef.current) return
+    editValueRef.current = e.currentTarget.value
     lastSentDraftRef.current = e.currentTarget.value
     pushDraft(draftRowId(row), colKey, e.currentTarget.value)
   }
