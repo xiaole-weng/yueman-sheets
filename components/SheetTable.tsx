@@ -416,6 +416,9 @@ export function SheetTable({
   const captureRef = useRef<HTMLInputElement | null>(null)
   // 最近一次真实按键时间（用于过滤外部软件直接注入的文字）
   const captureKeyAtRef = useRef(0)
+  // 正在把某个空白行落库的处理中标记、切换编辑目标时跳过 blur 提交的标记
+  const materializingRef = useRef<number | null>(null)
+  const skipCommitRef = useRef(false)
   const [captureEnabled, setCaptureEnabled] = useState(false)
   // SSE 回调里要用到“我是谁”，用 ref 保存最新值
   const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
@@ -2225,14 +2228,56 @@ export function SheetTable({
 
   function startCellEdit(row: Row, colKey: string, initial?: string) {
     if (readOnly) return
-    // 空白行不预先创建记录，只在真正输入内容并提交时才新增，避免凭空多出一行
     editingCellRef.current = { rowId: row.id, colKey }
     setEditingCell({ rowId: row.id, colKey })
     setEditValue(initial ?? String(row.data[colKey] ?? ''))
+    // 空白行：立刻打开编辑框（不卡不闪），同时后台把这一行真正建出来，
+    // 之后所有输入/回车都写这条真实行，不会因为临时行位置变化把内容写到别的行
+    if (row._blank) void materializeBlankRow(row, colKey)
+  }
+
+  // 把正在编辑的空白行落库，并把编辑目标切到真实行（文字保持原样）
+  async function materializeBlankRow(blank: Row, colKey: string) {
+    if (materializingRef.current === blank.id) return
+    materializingRef.current = blank.id
+    try {
+      const res = await fetch('/api/rows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId, data: { ...blank.data }, rowIndex: blank.rowIndex }),
+      })
+      const json = await res.json().catch(() => null)
+      const created = json?.row as Row | undefined
+      if (!created) return
+      // 取编辑框里此刻的真实内容（用户可能已经多打了几个字）
+      const inputEl = rootRef.current?.querySelector(
+        `input[data-row-id="${blank.id}"][data-col-key="${colKey}"]`,
+      ) as HTMLInputElement | null
+      const current = inputEl ? inputEl.value : ''
+      if (!editingCellRef.current || editingCellRef.current.rowId !== blank.id) {
+        // 用户已经结束编辑，直接落一行空行（内容会在后续提交里保存）
+        updateRows([...rowsRef.current, created].sort((a, b) => a.rowIndex - b.rowIndex))
+        setPinnedIds(prev => new Set(prev).add(created.id))
+        return
+      }
+      // 切换编辑目标时旧输入框会卸载并触发 blur，这里标记跳过，避免重复建行
+      skipCommitRef.current = true
+      updateRows([...rowsRef.current, created].sort((a, b) => a.rowIndex - b.rowIndex))
+      setPinnedIds(prev => new Set(prev).add(created.id))
+      editingCellRef.current = { rowId: created.id, colKey }
+      setEditingCell({ rowId: created.id, colKey })
+      setEditValue(current)
+    } catch {
+    } finally {
+      materializingRef.current = null
+    }
   }
 
   function commitCellEdit() {
+    if (skipCommitRef.current) { skipCommitRef.current = false; return }
     if (!editingCell) return
+    // 空白行还在建行：交给 materializeBlankRow 处理，避免同一个空白行建出多行
+    if (editingCell.rowId < 0 && materializingRef.current === editingCell.rowId) return
     // 拼音输入法组合过程中 editValue 可能是旧值，直接取输入框里的真实内容
     const inputEl = rootRef.current?.querySelector(
       `input[data-row-id="${editingCell.rowId}"][data-col-key="${editingCell.colKey}"]`,
