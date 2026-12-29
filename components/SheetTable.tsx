@@ -1730,6 +1730,14 @@ export function SheetTable({
       return bgPlain && fontPlain
     }
 
+    // 金额格子里常带“元/¥/千分位”，统计时统一剥掉再转数字
+    const numOf = (v: any): number | null => {
+      const s = String(v ?? '').replace(/[,，\s¥￥元块]/g, '')
+      if (s === '') return null
+      const n = Number(s)
+      return Number.isFinite(n) ? n : null
+    }
+
     let principalSum = 0
     let principalCount = 0
     let profitMonth = 0
@@ -1740,7 +1748,7 @@ export function SheetTable({
       if (principalCol && plainCell(row, principalCol.key)) {
         const raw = String(row.data[principalCol.key] ?? '').trim()
         if (raw !== '') principalCount += 1
-        const n = toNum(row.data[principalCol.key])
+        const n = numOf(row.data[principalCol.key])
         if (n !== null) principalSum += n
       }
       if (!payDateCol) return
@@ -1749,15 +1757,15 @@ export function SheetTable({
       const sameMonth = p.y === curY && p.mo === curM
       const sameDay = sameMonth && p.d != null && p.d === curD
       if (sameMonth && profitCol) {
-        const n = toNum(row.data[profitCol.key])
+        const n = numOf(row.data[profitCol.key])
         if (n !== null) profitMonth += n
       }
       if (sameDay && profitCol) {
-        const n = toNum(row.data[profitCol.key])
+        const n = numOf(row.data[profitCol.key])
         if (n !== null) profitToday += n
       }
       if (sameMonth && overdueCol) {
-        const n = toNum(row.data[overdueCol.key])
+        const n = numOf(row.data[overdueCol.key])
         if (n !== null) overdueMonth += n
       }
     })
