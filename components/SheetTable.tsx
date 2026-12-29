@@ -2149,6 +2149,7 @@ export function SheetTable({
     // 结果变少后原来的滚动位置会被压到底部，看起来像“直接跳到最后一行的搜索结果”，这里回到顶部
     setScrollTop(0)
     if (boxRef.current) boxRef.current.scrollTop = 0
+    requestAnimationFrame(() => { if (boxRef.current) boxRef.current.scrollTop = 0 })
     if (!value.trim()) return
     // 全局查找针对全部数据，输入时自动取消可能遮挡结果的筛选
     setFilters({})
@@ -3123,7 +3124,7 @@ export function SheetTable({
       <div
         ref={boxRef}
         className={`overflow-auto border-2 border-black bg-white relative select-none ${allSelected ? redWhole : ''}`}
-        style={{ height: '70vh' }}
+        style={{ height: '70vh', overflowAnchor: 'none' }}
         onMouseUp={() => {
           draggingRef.current = false
           draggingStartRef.current = null
@@ -3623,7 +3624,7 @@ export function SheetTable({
                                 if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); focusCellSurface() }
                                 if (e.key === 'Escape') { e.preventDefault(); clearDraft(r.id, c.key); editingCellRef.current = null; setEditingCell(null); focusCellSurface() }
                               }}
-                              className="w-full bg-white text-black outline-none select-text"
+                              className="h-full w-full border-0 bg-transparent p-0 outline-none select-text [font:inherit] [color:inherit]"
                             />
                           ) : (
                             <span className="block w-full truncate" data-row-id={r.id} data-col-key={c.key}>
