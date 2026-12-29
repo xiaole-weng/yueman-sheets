@@ -23,11 +23,14 @@ export async function POST(req: NextRequest) {
     where: { sheetId },
     _max: { rowIndex: true },
   })
+  // 允许前端指定行位置：在空白行里输入时按用户看到的位置建行，内容不会跑到别的行
+  const wanted = Number(body?.rowIndex)
+  const rowIndex = Number.isInteger(wanted) && wanted > 0 ? wanted : (max._max.rowIndex ?? 0) + 1
   const row = await prisma.excelRow.create({
     data: {
       sheetId,
       data: body?.data && typeof body.data === 'object' ? body.data : {},
-      rowIndex: (max._max.rowIndex ?? 0) + 1,
+      rowIndex,
     },
   })
   return Response.json({ row })

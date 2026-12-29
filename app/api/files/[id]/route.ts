@@ -14,12 +14,15 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     })
     if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
     // 只要登录成功就能下载原文件（共享里的下载不再提示无权限）
-    const raw = file.data ? Buffer.from(new Uint8Array(file.data)) : Buffer.alloc(0)
+    const bytes = file.data ? new Uint8Array(file.data) : new Uint8Array(0)
     const isZip = file.fileType === 'zip' || file.fileName.toLowerCase().endsWith('.zip')
-    return new Response(raw, {
+    return new Response(bytes, {
       headers: {
         'Content-Type': isZip ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+        // 明确长度并允许浏览器缓存，重复下载不再每次回源，速度最快
+        'Content-Length': String(bytes.byteLength),
+        'Cache-Control': 'private, max-age=300',
       },
     })
   }

@@ -1103,7 +1103,7 @@ export function SheetTable({
           const res = await fetch('/api/rows', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sheetId, data: next.data }),
+            body: JSON.stringify({ sheetId, data: next.data, rowIndex: row.rowIndex }),
           })
           const data: any = await res.json().catch(() => ({}))
           if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
@@ -1410,18 +1410,20 @@ export function SheetTable({
   }, [query, filters, colorBg, colorFont, condText, condMode, sortCol, sortDir])
 
   const blankRows: Row[] = useMemo(() => {
+    // 空白行的行号接着“真实最后一行”往后排，建行时按这个行号落库，内容就不会跑到别的行
+    const base = rows.reduce((m, r) => (r.rowIndex > m ? r.rowIndex : m), 0)
     return Array.from({ length: BLANK_COUNT }).map((_, i) => {
       const id = -(i + 1)
       const pending = pendingBlank[id]
       return {
         id,
-        rowIndex: displayed.length + i + 1,
+        rowIndex: base + i + 1,
         data: { ...Object.fromEntries(cols.map(c => [c.key, ''])), ...(pending || {}) },
         version: 0,
         _blank: true,
       }
     })
-  }, [displayed.length, cols, pendingBlank])
+  }, [rows, cols, pendingBlank])
 
   // 列表结构变化（筛选/同步增删行）后，旧的选区索引可能已指向别的行，统一重置到当前选中单元格
   useEffect(() => {
@@ -1744,14 +1746,14 @@ export function SheetTable({
     }
   }
 
-  // 右键“插入今天日期”：写成固定文本（不是公式），以后日期不会变
+  // 右键“插入今天日期”：只插入 月/日（如 12/29），写成固定文本，以后日期不会变
   async function insertTodayDate() {
     setActionMenu(null)
     if (readOnly) return
     const colKey = selectedColRef.current || cols[0]?.key
     if (!colKey) return
     const now = new Date()
-    const text = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`
+    const text = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`
     const targets: Row[] = []
     if (rangeSel) {
       const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
@@ -2649,11 +2651,13 @@ export function SheetTable({
     // 800ms 内没有任何按键事件 → 是外部软件/热键工具直接塞进来的文字，丢弃
     if (Date.now() - captureKeyAtRef.current > 800) { el.value = ''; return }
     el.value = ''
-    // 目标单元格用渲染时的 rowId/colKey，绝不用“当前选区”，避免内容写到别的格子
-    const row = allRows.find(item => item.id === rowId)
-    if (!row || !colKey || readOnly) return
+    // 以“当前真正选中的单元格”为准：刚点了别的格子就立刻输入时，也不会把字写到上一格
+    const targetRowId = selectedRowRef.current != null ? selectedRowRef.current : rowId
+    const targetColKey = selectedColRef.current || colKey
+    const row = allRows.find(item => item.id === targetRowId)
+    if (!row || !targetColKey || readOnly) return
     // 立刻进入编辑（不等网络），输入不卡也不闪
-    startCellEdit(row, colKey, text)
+    startCellEdit(row, targetColKey, text)
   }
 
   function handleCaptureKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -3673,7 +3677,7 @@ export function SheetTable({
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2 text-[14px]">
               <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>插入今天日期</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>插入日期 {new Date().getMonth() + 1}/{new Date().getDate()}</button>}
               {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
               {!readOnly && <button className="rounded-xl bg-red-50 px-3 py-3 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除内容</button>}
               {!readOnly && <button className="rounded-xl bg-blue-600 px-3 py-3 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改内容</button>}
