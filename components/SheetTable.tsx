@@ -455,6 +455,8 @@ export function SheetTable({
   // 输入框里“当前真实内容”的引用：受控状态在快速连续点击时可能还是旧值，
   // 提交时永远以这个 ref 为准，保证正在编辑的字符不会因为节点切换/状态延迟而丢掉
   const editValueRef = useRef('')
+  // “查找”框是否正在输入中：输入期间不接受远端视图推送，避免正在打的字被覆盖
+  const queryFocusRef = useRef(false)
   // 空白行“建行”请求：同一个临时行只建一次，后面的格子等这条请求返回后按格合并写入
   const rowCreateRef = useRef(new Map<number, Promise<any>>())
   const savingRef = useRef(0)
@@ -690,7 +692,8 @@ export function SheetTable({
     skipSigRef.current = payloadSignature(p)
     lastBroadcastSigRef.current = payloadSignature(p)
     remoteApplyingRef.current = true
-    setQuery(String(p?.query || ''))
+    // 正在“查找”框里打字时绝不覆盖它：对方的旧视图回推会把正在输入的文字冲掉（闪一下、字没了）
+    if (!queryFocusRef.current) setQuery(String(p?.query || ''))
     setFilters(nextFilters)
     setFilterQuery(p?.filterQuery && typeof p.filterQuery === 'object' ? p.filterQuery : {})
     setColorBg(new Set(Array.isArray(p?.colorBg) ? p.colorBg : []))
@@ -709,7 +712,7 @@ export function SheetTable({
   function applyRemoteViewIfNewer(state: any, allowRetry = true) {
     const updatedAt = Number(state?.updatedAt || 0)
     if (!state?.payload || updatedAt <= appliedViewRef.current) return
-    if (Date.now() - localViewAtRef.current < 1500) {
+    if (Date.now() - localViewAtRef.current < 4000) {
       pendingViewRef.current = { payload: state.payload, updatedAt }
       if (allowRetry) {
         window.setTimeout(() => {
@@ -3390,7 +3393,7 @@ export function SheetTable({
       </div>
       {tabsSlot}
       <div className="toolbar flex items-center gap-2 flex-wrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm">
-        <input value={query} onChange={e => handleQueryChange(e.target.value)} placeholder="查找全部内容（自动清除筛选）" className="w-56 rounded-md border border-slate-300 px-3 py-1.5 text-[14px] outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+        <input value={query} onFocus={() => { queryFocusRef.current = true }} onBlur={() => { queryFocusRef.current = false }} onChange={e => handleQueryChange(e.target.value)} placeholder="查找全部内容（自动清除筛选）" className="w-56 rounded-md border border-slate-300 px-3 py-1.5 text-[14px] outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
         <label className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[14px] ${selectedCol ? 'bg-blue-50 text-blue-700' : 'bg-slate-50 text-slate-400'}`} title="先点击表头或单元格选择一列，再单独设置该列是否显示年份">
           <input
             type="checkbox"
