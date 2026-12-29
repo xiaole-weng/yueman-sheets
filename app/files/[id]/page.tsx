@@ -178,10 +178,7 @@ export default function FileDetailPage() {
         </span>
       </div>
 
-      <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <div className="min-w-0">
-          <h1 className="truncate text-[14px] font-semibold text-slate-800">{file.fileName}</h1>
-        </div>
+      <div className="flex items-center justify-end rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <button
           type="button"
           onClick={() => {

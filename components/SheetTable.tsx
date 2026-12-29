@@ -477,6 +477,8 @@ export function SheetTable({
   // 本机最近编辑过这一行的时间：网络/数据库慢时，远端回传的整行快照常常是“改之前”的版本，
   // 直接应用会把刚录进去的内容盖掉（闪一下 / 慢慢消失），所以这段时间内不采用远端整行快照
   const localEditAtRef = useRef(new Map<number, number>())
+  // 已经被用户清空/撤掉的临时行：建行请求回来时要把刚建出来的空行删掉，不能在表里留一条空行
+  const droppedTempRef = useRef(new Set<number>())
   const copiedRef = useRef<{ rows: string[][]; styles: Array<Array<Record<string, any>>>; startRow: number; startCol: number } | null>(null)
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
@@ -1213,7 +1215,15 @@ export function SheetTable({
     savingRef.current += 1
     try {
       if (row._blank) {
-        if (value === '' || value == null) return
+        if (value === '' || value == null) {
+          // 空白行被清空（例如刚录完一行、建行请求还在路上就按了 Del）：
+          // 必须本地立刻把它撤掉，否则要等建行请求回来才“突然消失”，看起来就是 Del 很久才生效
+          if (row._temp) {
+            droppedTempRef.current.add(row.id)
+            dropTempRow(row.id)
+          }
+          return
+        }
         // 临时行已经在列表里：先把输入的内容落到这一行，建行返回后就地换成真实行，
         // 中间不会出现“内容先消失再出现”的闪烁
         const inList = rowsRef.current.some(r => r.id === row.id)
@@ -1253,6 +1263,12 @@ export function SheetTable({
             serverRow = await task
           }
           // 落在原来的位置：临时行就地在同一位置换成真实行（沿用渲染 key，不重建该行、不闪烁）
+          if (droppedTempRef.current.has(row.id)) {
+            // 用户在建行请求回来之前已经把这一行清空/撤掉了：把刚建出来的空行也删掉
+            droppedTempRef.current.delete(row.id)
+            void fetch(`/api/rows/${serverRow.id}`, { method: 'DELETE' }).catch(() => {})
+            return
+          }
           const realRow: Row = { ...serverRow, _renderKey: row._renderKey ?? row.id }
           // 建行期间同一行又填了别的格子：把这些内容一起并到这条真实行上，不能丢
           const mergedData: any = { ...realRow.data, ...next.data }
@@ -2014,7 +2030,15 @@ export function SheetTable({
   }
 
   async function clearRow(row: Row) {
-    if (readOnly || row._blank) return
+    if (readOnly) return
+    // 还在录入中的空白行：直接把这一行撤掉，立刻生效（等建行请求回来再删服务端那条）
+    if (row._blank) {
+      if (row._temp) {
+        droppedTempRef.current.add(row.id)
+        dropTempRow(row.id)
+      }
+      return
+    }
     writeSeqRef.current += 1
     const prev = rowsRef.current
     const undoItem = pushUndoSnapshot(prev)
@@ -2531,7 +2555,7 @@ export function SheetTable({
     draftTimerRef.current = setTimeout(() => {
       draftTimerRef.current = null
       send()
-    }, 260)
+    }, 1200)
   }
 
   // 兜底推送已经去掉：现在“每次内容变化”和“输入法上屏”都会推一次，
@@ -3678,7 +3702,7 @@ export function SheetTable({
                 <span className="text-[17px] font-semibold text-slate-800 tabular-nums">{fmtMoney(stats.principalSum)}</span>
               </div>
               <div className="flex min-w-[150px] flex-1 flex-col rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5">
-                <span className="text-[12px] text-slate-500">本金 · 计数（白底黑字）</span>
+                <span className="text-[12px] text-slate-500">人数</span>
                 <span className="text-[17px] font-semibold text-slate-800 tabular-nums">{stats.principalCount}</span>
               </div>
             </>
