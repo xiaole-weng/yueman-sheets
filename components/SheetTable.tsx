@@ -455,6 +455,8 @@ export function SheetTable({
   // 输入框里“当前真实内容”的引用：受控状态在快速连续点击时可能还是旧值，
   // 提交时永远以这个 ref 为准，保证正在编辑的字符不会因为节点切换/状态延迟而丢掉
   const editValueRef = useRef('')
+  // 空白行“建行”请求：同一个临时行只建一次，后面的格子等这条请求返回后按格合并写入
+  const rowCreateRef = useRef(new Map<number, Promise<any>>())
   const savingRef = useRef(0)
   // 提交锁：避免回车 + blur 重复提交导致重复建行
   const commitGuardRef = useRef('')
@@ -893,7 +895,8 @@ export function SheetTable({
         idleTicks = 0
         if (document.visibilityState === 'visible') await loadAll(true, true)
       }
-      if (!cancelled) timer = setTimeout(ping, 15000)
+      // 兜底轮询：SSE 正常时基本用不到；SSE 断了也能 5 秒内补上别人的改动
+      if (!cancelled) timer = setTimeout(ping, 5000)
     }
 
     function pingNow() {
@@ -1149,19 +1152,45 @@ export function SheetTable({
           setPendingBlank(prev => ({ ...prev, [row.id]: next.data }))
         }
         try {
-          const res = await fetch('/api/rows', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sheetId, data: next.data, rowIndex: row.rowIndex }),
-          })
-          const data: any = await res.json().catch(() => ({}))
-          if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
+          // 关键：同一条空白行只允许“建一次行”。
+          // 建行请求在慢网/慢库下要好几秒，用户这时已经在同一行继续填下一格；
+          // 以前每格都会再 POST 一次 /api/rows，同一行被拆成好几条真实行，
+          // 界面上就是“有的格子存上了、有的没存”。
+          const inflight = rowCreateRef.current.get(row.id)
+          let serverRow: any
+          if (inflight) {
+            serverRow = await inflight
+            // 行已经建好了，这一格按“单元格合并”写进去
+            await fetch(`/api/rows/${serverRow.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ colKey: key, value: next.data[key] }),
+            }).catch(() => {})
+          } else {
+            const task = (async () => {
+              const res = await fetch('/api/rows', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sheetId, data: next.data, rowIndex: row.rowIndex }),
+              })
+              const data: any = await res.json().catch(() => ({}))
+              if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
+              return data.row
+            })()
+            rowCreateRef.current.set(row.id, task)
+            task.catch(() => { if (rowCreateRef.current.get(row.id) === task) rowCreateRef.current.delete(row.id) })
+            serverRow = await task
+          }
           // 落在原来的位置：临时行就地在同一位置换成真实行（沿用渲染 key，不重建该行、不闪烁）
-          const realRow: Row = { ...data.row, _renderKey: row._renderKey ?? row.id }
+          const realRow: Row = { ...serverRow, _renderKey: row._renderKey ?? row.id }
+          // 建行期间同一行又填了别的格子：把这些内容一起并到这条真实行上，不能丢
+          const mergedData: any = { ...realRow.data, ...next.data }
+          delete mergedData.__deleted
+          realRow.data = mergedData
           const base = inList
             ? rowsRef.current.map(r => r.id === row.id ? realRow : r)
             : [...rowsRef.current, realRow]
-          const nextRows = base.some(r => r.id === data.row.id) ? base : [...base, data.row]
+          const nextRows = base.some(r => r.id === realRow.id) ? base : [...base, realRow]
           nextRows.sort((a, b) => a.rowIndex - b.rowIndex)
           updateRows(nextRows)
           // 真实行已在列表里，立刻清掉占位数据，否则虚拟行和真实行会同时显示同一内容再消失（闪烁）
@@ -1174,15 +1203,15 @@ export function SheetTable({
           setPinnedIds(prev => {
             const s = new Set(prev)
             s.delete(row.id)
-            s.add(data.row.id)
+            s.add(realRow.id)
             return s
           })
           const undoItem = pushUndoSnapshot(prevSnapshot)
           // 只有用户还停在这一行时才更新选区；已经点了别的单元格就不要抢回来（否则会“跳到别的格”）
           if (selectedRowRef.current === row.id) {
-            applySelection(data.row.id, selectedColRef.current)
+            applySelection(realRow.id, selectedColRef.current)
           }
-          await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([data.row.id]), undoItem)
+          void logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([realRow.id]), undoItem)
           return
         } finally {
           setPendingBlank(prev => {
