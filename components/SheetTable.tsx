@@ -2587,8 +2587,17 @@ export function SheetTable({
     const cell = editingCell
     editingCellRef.current = null
     setEditingCell(null)
-    // 内容已经提交，清掉“编辑中”的草稿，避免别人还看到旧文字
-    clearDraft(cell.rowId, cell.colKey)
+    // 关掉编辑框的同时就把内容写进本地行数据：
+    // 否则这一帧里编辑框已经没了、行数据还是旧值，格子会先空一下再出现内容（就是看到的“整格变空再出现”）。
+    // 这里只是本地显示，真正保存仍走下面的 saveCell（失败会提示，不会因为先显示就丢数据）
+    {
+      const cur = rowsRef.current.find(r => r.id === cell.rowId)
+      if (cur && String(cur.data[cell.colKey] ?? '') !== finalValue) {
+        updateRows(rowsRef.current.map(r => (r.id === cur.id
+          ? { ...r, data: { ...r.data, [cell.colKey]: finalValue } }
+          : r)))
+      }
+    }
     {
       // 本机也立刻把这一格的草稿文字去掉，否则自己会看到已提交的格子闪一下蓝字
       const draftRow = rowsRef.current.find(r => r.id === cell.rowId)
