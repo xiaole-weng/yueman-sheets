@@ -54,9 +54,10 @@ export async function POST(req: NextRequest) {
     const deletedIds: number[] = []
     const eventChanges: any[] = []
 
-    for (const c of snap.changes) {
+    // 一次撤销可能涉及很多行：改成每 8 行并发写，多次连续撤销时不会一行一行排队等
+    const restoreOne = async (c: any) => {
       const id = Number(c?.id)
-      if (!Number.isInteger(id) || id <= 0) { skipped++; continue }
+      if (!Number.isInteger(id) || id <= 0) { skipped++; return }
       const current = existMap.get(id)
       const targetData = direction === 'next'
         ? (c.nextData === undefined ? {} : c.nextData)
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
           })
         } else {
           skipped++
-          continue
+          return
         }
         eventChanges.push({
           id,
@@ -83,6 +84,11 @@ export async function POST(req: NextRequest) {
         })
         restored++
       } catch { skipped++ }
+    }
+
+    const changeList: any[] = snap.changes
+    for (let i = 0; i < changeList.length; i += 8) {
+      await Promise.all(changeList.slice(i, i + 8).map(c => restoreOne(c)))
     }
 
     let newHistoryId: number | null = null

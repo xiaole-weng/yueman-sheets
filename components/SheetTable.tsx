@@ -996,9 +996,9 @@ export function SheetTable({
         const myId = meRef.current?.id
         const next: Record<string, string> = {}
         list.forEach((item: any) => {
-          // 不再按“是不是自己”过滤：同一个账号在两台电脑/两个窗口同时使用时也要能互相看到。
-          // 自己正在编辑的那一格本来就不会显示草稿文字，提交时也会本地清掉。
-          void myId
+          // 过滤掉自己账号的草稿：否则自己刚提交的格子会先显示蓝色草稿文字、随后被正式内容替换，
+          // 看起来就是“闪一下、内容消失”。（不同账号之间照常实时显示）
+          if (myId != null && Number(item?.updatedBy) === myId) return
           const text = String(item?.value ?? '')
           if (text) next[`${item.rowId}:${item.colKey}`] = text
         })
@@ -1238,8 +1238,9 @@ export function SheetTable({
         }
       }
 
-      const undoItem = pushUndoSnapshot(prevSnapshot)
-      // 本地先把版本号 +1：提交后到服务端返回前（几百毫秒），实时同步可能推来这一行的“旧快照”，
+      // 撤销快照只存这一行，避免每次编辑都复制整张表（上万行时多次撤销会明显卡顿）
+      const undoItem = pushUndoSnapshot([row])
+      // 本地先把版本号 +1：提交后到服务端返回前，实时同步可能推来这一行的“旧快照”，
       // 版本号还是旧值，会被当成“同版本不同内容”直接覆盖，表现为闪一下、刚输入的内容丢失。
       // 本地版本领先旧快照后，这类过期数据会被 applyChangedRows 忽略。
       next.version = (row.version ?? 1) + 1
@@ -2610,7 +2611,8 @@ export function SheetTable({
       const internal = copiedRef.current
       if (internal?.rows?.length) text = internal.rows.map(row => row.join('\t')).join('\n')
     }
-    if (!text.trim()) text = prompt('请在这里粘贴要填入的内容') || ''
+    // 剪贴板为空就直接不处理：不再弹输入框打断操作
+    if (!text.trim()) return
     if (text) await pasteAtSelection(text)
   }
 
