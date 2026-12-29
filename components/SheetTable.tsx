@@ -2260,6 +2260,14 @@ export function SheetTable({
     Boolean((filterQuery[c.key] || '').trim()) ||
     (colorCol === c.key && (colorBg.size > 0 || colorFont.size > 0))
 
+  // 真实数据行数（排除空白虚拟行）。必须用 useMemo：
+  // 之前直接在 JSX 里 filter 上万行，每次渲染（包括每敲一个字符）都跑一遍，输入就卡、看着像闪
+  const realRowCount = useMemo(() => {
+    let n = 0
+    for (const r of rows) if (!r._blank) n += 1
+    return n
+  }, [rows])
+
   const dateGroups = useMemo(() => {
     if (!openCol) return {}
     const map: Record<number, Record<number, Record<number, number>>> = {}
@@ -3403,7 +3411,7 @@ export function SheetTable({
           </>
         )}
         {readOnly && <span className="rounded bg-amber-50 px-2 py-1 text-amber-700">只读</span>}
-        <span className="text-gray-500">共 {rows.filter(r => !r._blank).length} 行{displayed.length !== rows.filter(r => !r._blank).length ? `（筛选后 ${displayed.length} 行）` : ''}</span>
+        <span className="text-gray-500">共 {realRowCount} 行{displayed.length !== realRowCount ? `（筛选后 ${displayed.length} 行）` : ''}</span>
         {loading && <span className="text-blue-600">加载中…</span>}
       </div>
 
@@ -3599,24 +3607,14 @@ export function SheetTable({
                                     setSearchFilter(value)
                                     // 输入名字筛选后视图直接滚到最后一行结果
                                     scrollViewToLast()
-                                    const isNameCol = /名字|姓名|名称/.test(c.label)
-                                    // 名字列按内容筛选时自动清除其他筛选；其他列保留已有条件，便于多条件组合
-                                    if (isNameCol) {
-                                      setFilters({})
-                                      setCondText('')
-                                      setColorBg(new Set())
-                                      setColorFont(new Set())
-                                      setQuery('')
-                                      setFilterQuery(value.trim() ? { [c.key]: value } : {})
-                                    } else {
-                                      setFilters(f => { const n = { ...f }; delete n[c.key]; return n })
-                                      setFilterQuery(q => {
-                                        const n = { ...q }
-                                        if (value.trim()) n[c.key] = value
-                                        else delete n[c.key]
-                                        return n
-                                      })
-                                    }
+                                    // 只改这一列的筛选，其它列的条件保持不动（清除全部请用顶部“清除筛选”）
+                                    setFilters(f => { const n = { ...f }; delete n[c.key]; return n })
+                                    setFilterQuery(q => {
+                                      const n = { ...q }
+                                      if (value.trim()) n[c.key] = value
+                                      else delete n[c.key]
+                                      return n
+                                    })
                                   }}
                                   placeholder="输入名称或内容直接筛选"
                                   className="border border-black rounded text-xs w-full mb-1 px-1 py-1"
@@ -3792,7 +3790,7 @@ export function SheetTable({
                               <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>取消</button>
                               <button
                                 className="bg-blue-600 text-white rounded px-2 py-0.5 text-xs"
-                                onClick={() => { setColorCol(openCol); setOpenCol(null) }}
+                                onClick={() => setOpenCol(null)}
                               >确定</button>
                             </div>
                           </div>
