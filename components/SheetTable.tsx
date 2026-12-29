@@ -427,8 +427,6 @@ export function SheetTable({
   const contentRef = useRef<HTMLDivElement | null>(null)
   // 触屏设备：选中单元格时不自动聚焦输入框（避免弹出软键盘）
   const coarsePointerRef = useRef(false)
-  // 上一次同步输入框时的选中格标识，用于判断“是否换了格”
-  const editorSelSigRef = useRef('')
   // 最近一次真实按键时间（用于过滤外部软件直接注入的文字）
   const captureKeyAtRef = useRef(0)
   // 最近一次已经推给别人的“编辑中”内容，避免重复推送
@@ -2393,11 +2391,6 @@ export function SheetTable({
     const rowId = selectedRowRef.current
     const colKey = selectedColRef.current
     const editing = editingCellRef.current
-    // 选区是否真的换了格：只有换了格才强行把焦点拉回输入框，
-    // 否则点击工具栏按钮（失焦提交）后焦点会被抢走，按钮点不动
-    const selSig = `${rowId}:${colKey}`
-    const selChanged = selSig !== editorSelSigRef.current
-    editorSelSigRef.current = selSig
     if (!rowId || !colKey || readOnly) {
       el.style.visibility = 'hidden'
       el.style.pointerEvents = 'none'
@@ -2445,32 +2438,26 @@ export function SheetTable({
     if (editing) {
       el.style.pointerEvents = 'auto'
       el.style.opacity = '1'
-      const want = editValueRef.current
-      if (el.value !== want) {
-        el.value = want
-        try { el.setSelectionRange(want.length, want.length) } catch {}
-      }
-      if (document.activeElement !== el) el.focus({ preventScroll: true })
+      // 输入框里的内容就是唯一真相：这里不再回写 value，
+      // 否则拼音组合/正在打字时被重新摆放一次就会把输入重置，表现为“闪一下、字少了”
+      if (document.activeElement !== el && !composingRef.current) el.focus({ preventScroll: true })
     } else {
       el.style.pointerEvents = 'none'
       el.style.opacity = '0'
-      // 非编辑态清空：下一次直接输入不会接在上一次的内容后面
-      if (el.value) el.value = ''
-      // 触屏不主动聚焦（避免选中单元格就弹软键盘）；
-      // 桌面端只在“换了选中格 / 焦点本来就在表格里”时聚焦，不抢工具栏按钮的焦点
-      const ae = document.activeElement as HTMLElement | null
-      const aeInside = !ae || ae === document.body || ae === el || Boolean(rootRef.current?.contains(ae))
-      if (!coarsePointerRef.current && document.activeElement !== el && (selChanged || aeInside)) {
-        el.focus({ preventScroll: true })
-      }
+      // 非编辑态清空：下一次直接输入不会接在上一次的内容后面（拼音组合过程中不能动它）
+      if (el.value && !composingRef.current) el.value = ''
+      // 这里绝不主动聚焦：聚焦只发生在“点了单元格 / 开始编辑 / 提交后回到单元格”这几个明确的时机，
+      // 否则在查找框、筛选搜索框里打字时，这里的重新摆放会把焦点抢过来，正在打的字就丢了
     }
   }
 
-  // 选中格/编辑状态变化后重新摆放输入框（滚动时它随内容一起移动，不需要重复计算）
+  // 选中格/编辑状态变化、行列表或滚动窗口变化后重新摆放输入框。
+  // 依赖 displayed（行顺序/筛选/排序/增删任何变化都会换新数组）：只要行位置可能变了就重新对齐，
+  // 避免输入框还停在旧位置、看着像“这一格的内容跑到别的行/闪了一下”。
   useLayoutEffect(() => {
     syncEditor()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedRow, selectedCol, editingCell, start, allRows.length, readOnly])
+  }, [selectedRow, selectedCol, editingCell, start, end, displayed, readOnly, cols, viewH])
 
   // 选区同时写 state 与 ref：后面所有异步回调都用 ref 判断“用户现在到底选着哪一格”，
   // 避免保存返回时把已经点到别处的选区又抢回上一格（表现为“闪烁一下又跳回去”）
@@ -4016,10 +4003,10 @@ export function SheetTable({
                             applySelection(r.id, c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
                             setAllSelected(false)
-                            // 只读账号没有输入框，焦点给回表格，保证 Ctrl+C 等快捷键照常可用
-                            if (readOnly) rootRef.current?.focus()
+                            // 只读账号没有输入框、触屏设备不弹软键盘：焦点给回表格，保证键盘输入/复制快捷键照常可用
+                            if (readOnly || coarsePointerRef.current) rootRef.current?.focus()
                             // 点的是表格里的格子：焦点直接交给常驻输入框（已经在这个格子上，只在域外时才会改变焦点）
-                            else if (!coarsePointerRef.current) editorRef.current?.focus({ preventScroll: true })
+                            else editorRef.current?.focus({ preventScroll: true })
                           }}
                           onMouseEnter={() => {
                             if (!draggingRef.current || !draggingStartRef.current) return
