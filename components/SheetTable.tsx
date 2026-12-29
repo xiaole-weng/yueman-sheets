@@ -2494,7 +2494,11 @@ export function SheetTable({
     const inputEl = rootRef.current?.querySelector(
       `input[data-row-id="${editingCell.rowId}"][data-col-key="${editingCell.colKey}"]`,
     ) as HTMLInputElement | null
-    const finalValue = inputEl ? inputEl.value : (editValueRef.current ?? editValue)
+    // 取值的优先级：输入框里的真实内容 → 输入过程中缓存的 ref → 状态值。
+    // 快速点击切换单元格时，输入框可能还是上一格的节点（值已经被清空），
+    // 只读输入框会把内容当空值提交，表现就是“闪一下、内容消失”，所以这里必须有兜底
+    const domValue = inputEl ? inputEl.value : ''
+    const finalValue = domValue !== '' ? domValue : (editValueRef.current || editValue)
     // 注意：这里不能立刻清空输入框，否则会出现“先变空再显示”的一帧闪烁，
     // 统一在编辑器关闭后的 layout effect 里清（那时输入框已经透明，看不见）
     lastSentDraftRef.current = ''
@@ -2946,8 +2950,9 @@ export function SheetTable({
   function seedFromCapture(el: HTMLInputElement, rowId: number, colKey: string) {
     const text = el.value
     if (!text) return
-    // 800ms 内没有任何按键事件 → 是外部软件/热键工具直接塞进来的文字，丢弃
-    if (Date.now() - captureKeyAtRef.current > 800) { el.value = ''; return }
+    // 注意：这里绝对不能因为“按键时间较早”就把输入框清空。
+    // 之前用 800ms 判断外部工具注入文字，结果正常快速输入（点击后立刻打字）也会被清掉，
+    // 表现就是“刚打的字闪一下就没了”，已去掉这个判断。
     // 以“当前真正选中的单元格”为准：刚点了别的格子就立刻输入时，也不会把字写到上一格
     const targetRowId = selectedRowRef.current != null ? selectedRowRef.current : rowId
     const targetColKey = selectedColRef.current || colKey
