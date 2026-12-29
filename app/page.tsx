@@ -5,13 +5,26 @@ import ChineseCalendar from '@/components/ChineseCalendar'
 type Memo = { id: string; text: string; createdAt: number }
 const MEMO_KEY = 'yueman_memos_home_v1'
 
+type AnnInfo = {
+  announcement: { id: number; content: string; createdAt: string } | null
+  acks: Array<{ username: string; ackAt: string }>
+  total: number
+}
+
 export default function HomePage() {
   const [dateStr, setDateStr] = useState('')
   const [timeStr, setTimeStr] = useState('')
   const [items, setItems] = useState<any[]>([])
-  const [canManageShare, setCanManageShare] = useState(false)
+  const [role, setRole] = useState('')
   const [memos, setMemos] = useState<Memo[]>([])
   const [memoText, setMemoText] = useState('')
+  const [online, setOnline] = useState<Array<{ userId: number; username: string; role: string }>>([])
+  const [annText, setAnnText] = useState('')
+  const [publishing, setPublishing] = useState(false)
+  const [annInfo, setAnnInfo] = useState<AnnInfo>({ announcement: null, acks: [], total: 0 })
+
+  const isAdmin = role === 'admin' || role === 'super_admin'
+  const canManageShare = isAdmin
 
   useEffect(() => {
     function tick() {
@@ -31,13 +44,58 @@ export default function HomePage() {
       .catch(() => {})
     fetch('/api/auth/me')
       .then(r => r.ok ? r.json() : {})
-      .then((d: any) => setCanManageShare(d?.user?.role === 'admin' || d?.user?.role === 'super_admin'))
+      .then((d: any) => setRole(String(d?.user?.role || '')))
       .catch(() => {})
     try {
       const raw = localStorage.getItem(MEMO_KEY)
       if (raw) setMemos(JSON.parse(raw))
     } catch {}
   }, [])
+
+  // 在线用户：只显示有心跳的用户，不在线的不显示
+  useEffect(() => {
+    let alive = true
+    async function loadOnline() {
+      try {
+        const res = await fetch('/api/online', { cache: 'no-store' })
+        if (!res.ok) return
+        const data: any = await res.json()
+        if (!alive) return
+        const list = Array.isArray(data?.users) ? data.users : []
+        const seen = new Set<number>()
+        setOnline(list.filter((u: any) => {
+          if (!u || seen.has(u.userId)) return false
+          seen.add(u.userId)
+          return true
+        }).map((u: any) => ({ userId: u.userId, username: u.username, role: u.role })))
+      } catch {}
+    }
+    void loadOnline()
+    const timer = setInterval(loadOnline, 10000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [])
+
+  // 管理员：当前公告以及已经点“确定”的用户名名单
+  useEffect(() => {
+    if (!isAdmin) return
+    let alive = true
+    async function loadAnn() {
+      try {
+        const res = await fetch('/api/announcements', { cache: 'no-store' })
+        if (!res.ok) return
+        const data: any = await res.json()
+        if (!alive) return
+        setAnnInfo({
+          announcement: data?.announcement || null,
+          acks: Array.isArray(data?.acks) ? data.acks : [],
+          total: Number(data?.total) || 0,
+        })
+      } catch {}
+    }
+    void loadAnn()
+    const timer = setInterval(loadAnn, 15000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [isAdmin])
 
   useEffect(() => {
     try { localStorage.setItem(MEMO_KEY, JSON.stringify(memos)) } catch {}
@@ -61,6 +119,30 @@ export default function HomePage() {
     setItems(current => current.filter(share => share.id !== item.id))
   }
 
+  async function publishAnnouncement() {
+    const content = annText.trim()
+    if (!content || publishing) return
+    setPublishing(true)
+    try {
+      const res = await fetch('/api/announcements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      })
+      const data: any = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        alert(data?.error || '发布公告失败')
+        return
+      }
+      setAnnText('')
+      setAnnInfo({ announcement: data?.announcement || null, acks: [], total: annInfo.total })
+    } catch {
+      alert('发布公告失败，请重试')
+    } finally {
+      setPublishing(false)
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto p-4">
       <div className="grid md:grid-cols-2 gap-4 items-start">
@@ -75,9 +157,77 @@ export default function HomePage() {
             <div className="text-5xl font-bold text-blue-700 mt-2 tabular-nums" suppressHydrationWarning>{timeStr}</div>
             <div className="text-sm text-slate-400 mt-2">北京时间</div>
           </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+            <div className="text-lg font-semibold text-slate-700 mb-2 flex items-center gap-2">
+              在线用户
+              <span className="rounded-full bg-green-50 px-2 py-0.5 text-sm font-medium text-green-700">{online.length}</span>
+            </div>
+            {online.length === 0 ? (
+              <div className="text-base text-slate-400">暂无在线用户</div>
+            ) : (
+              <ul className="flex flex-wrap gap-2">
+                {online.map(u => (
+                  <li key={u.userId} className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-3 py-1 text-sm font-medium text-green-800">
+                    <span className="h-2 w-2 rounded-full bg-green-500" />
+                    {u.username}
+                    {(u.role === 'admin' || u.role === 'super_admin') && (
+                      <span className="text-xs text-green-600">管理员</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
 
         <div className="space-y-4">
+          {isAdmin && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+              <div className="text-lg font-semibold text-slate-700 mb-2">发公告</div>
+              <textarea
+                value={annText}
+                onChange={e => setAnnText(e.target.value)}
+                placeholder="输入公告内容，发布后所有用户页面中间都会弹出，只有点“确定”才消失"
+                className="w-full min-h-[88px] rounded-lg border border-slate-300 p-3 text-base outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              />
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="text-xs text-slate-400">发布新公告后，旧的公告自动停止显示</span>
+                <button
+                  onClick={publishAnnouncement}
+                  disabled={publishing || !annText.trim()}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-base font-semibold text-white transition hover:bg-blue-700 active:scale-95 disabled:opacity-50"
+                >发布公告</button>
+              </div>
+
+              <div className="mt-3 border-t border-slate-100 pt-3">
+                {annInfo.announcement ? (
+                  <>
+                    <div className="text-sm text-slate-500 mb-1">
+                      当前公告 · {new Date(annInfo.announcement.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                    </div>
+                    <div className="whitespace-pre-wrap rounded-lg bg-slate-50 px-3 py-2 text-base text-slate-800">{annInfo.announcement.content}</div>
+                    <div className="mt-2 text-sm font-medium text-slate-600">
+                      已点确定：{annInfo.acks.length}
+                      {annInfo.total > 0 && <span className="text-slate-400"> / 共 {annInfo.total} 人</span>}
+                    </div>
+                    {annInfo.acks.length === 0 ? (
+                      <div className="text-sm text-slate-400 mt-1">还没有人确认</div>
+                    ) : (
+                      <ul className="mt-1 flex flex-wrap gap-1.5">
+                        {annInfo.acks.map(a => (
+                          <li key={`${a.username}-${a.ackAt}`} className="rounded-md bg-blue-50 px-2 py-0.5 text-sm text-blue-700">{a.username}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                ) : (
+                  <div className="text-sm text-slate-400">当前没有进行中的公告</div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 h-80 flex flex-col">
             <div className="text-lg font-semibold text-slate-700 mb-2 shrink-0">共享</div>
             <div className="flex-1 overflow-auto">

@@ -123,6 +123,38 @@ model SheetViewState {
   updatedAt DateTime @updatedAt
 }
 
+// 管理员发布的公告：所有用户页面中间弹出，只有点“确定”才消失，确认过的用户不再弹出
+model Announcement {
+  id        Int      @id @default(autoincrement())
+  content   String
+  createdBy Int
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  acks      AnnouncementAck[]
+  @@index([active, createdAt])
+}
+
+model AnnouncementAck {
+  id             Int      @id @default(autoincrement())
+  announcementId Int
+  userId         Int
+  username       String
+  ackAt          DateTime @default(now())
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  @@unique([announcementId, userId])
+  @@index([announcementId, ackAt])
+}
+
+// 在线状态心跳：首页展示当前在线用户，超过 45 秒没有心跳即视为离线
+model AppPresence {
+  id       Int      @id @default(autoincrement())
+  userId   Int      @unique
+  username String
+  role     String
+  lastSeen DateTime @default(now())
+  @@index([lastSeen])
+}
+
 // 单元格正在编辑中的临时内容：让其他在线的人（含管理员）实时看到“正在输入”的文字
 model SheetDraft {
   id        Int      @id @default(autoincrement())

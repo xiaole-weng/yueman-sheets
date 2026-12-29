@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 type Col = { key: string; label: string; width?: number }
-type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean }
+type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean; _temp?: boolean }
 type UndoItem = { rows: Row[]; historyId?: number }
 type FilterState = {
   query: string
@@ -23,6 +23,13 @@ type RangeSel = { rowA: number; rowB: number; colA: number; colB: number }
 
 const ROW_H = 34
 const BLANK_COUNT = 20
+// 正在录入的空白行先以“临时行”进入列表：id 固定不变，输入过程中行不会重建，
+// 也不会因为行号变化把内容写到别的行；提交后再用真实行替换它
+let TEMP_ROW_SEQ = 1_000_000_000
+function nextTempRowId() {
+  TEMP_ROW_SEQ += 1
+  return -TEMP_ROW_SEQ
+}
 const COLOR_PALETTE = [
   '#FFFFFF','#C00000','#FF0000','#FFC000','#FFFF00','#92D050',
   '#00B050','#00B0F0','#0070C0','#002060','#7030A0','#000000',
@@ -416,9 +423,6 @@ export function SheetTable({
   const captureRef = useRef<HTMLInputElement | null>(null)
   // 最近一次真实按键时间（用于过滤外部软件直接注入的文字）
   const captureKeyAtRef = useRef(0)
-  // 正在把某个空白行落库的处理中标记、切换编辑目标时跳过 blur 提交的标记
-  const materializingRef = useRef<number | null>(null)
-  const skipCommitRef = useRef(false)
   const [captureEnabled, setCaptureEnabled] = useState(false)
   // SSE 回调里要用到“我是谁”，用 ref 保存最新值
   const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
@@ -1112,8 +1116,14 @@ export function SheetTable({
     try {
       if (row._blank) {
         if (value === '' || value == null) return
-        // 建行请求返回前先用临时数据渲染这一虚拟行，避免回车后内容先消失再出现
-        setPendingBlank(prev => ({ ...prev, [row.id]: next.data }))
+        // 临时行已经在列表里：先把输入的内容落到这一行，建行返回后就地换成真实行，
+        // 中间不会出现“内容先消失再出现”的闪烁
+        const inList = rowsRef.current.some(r => r.id === row.id)
+        if (inList) {
+          updateRows(rowsRef.current.map(r => r.id === row.id ? { ...r, data: next.data } : r))
+        } else {
+          setPendingBlank(prev => ({ ...prev, [row.id]: next.data }))
+        }
         try {
           const res = await fetch('/api/rows', {
             method: 'POST',
@@ -1122,8 +1132,12 @@ export function SheetTable({
           })
           const data: any = await res.json().catch(() => ({}))
           if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
-          // 按 rowIndex 插入，保证新行落在原来的位置，不会跳到别处
-          const nextRows = [...rowsRef.current, data.row].sort((a, b) => a.rowIndex - b.rowIndex)
+          // 落在原来的位置：临时行就地在同一位置换成真实行，虚拟空白行则按 rowIndex 插入
+          const base = inList
+            ? rowsRef.current.map(r => r.id === row.id ? data.row : r)
+            : [...rowsRef.current, data.row]
+          const nextRows = base.some(r => r.id === data.row.id) ? base : [...base, data.row]
+          nextRows.sort((a, b) => a.rowIndex - b.rowIndex)
           updateRows(nextRows)
           // 真实行已在列表里，立刻清掉占位数据，否则虚拟行和真实行会同时显示同一内容再消失（闪烁）
           setPendingBlank(prev => {
@@ -1132,7 +1146,12 @@ export function SheetTable({
             delete copy[row.id]
             return copy
           })
-          setPinnedIds(prev => new Set(prev).add(data.row.id))
+          setPinnedIds(prev => {
+            const s = new Set(prev)
+            s.delete(row.id)
+            s.add(data.row.id)
+            return s
+          })
           const undoItem = pushUndoSnapshot(prevSnapshot)
           // 只有用户还停在这一行时才更新选区；已经点了别的单元格就不要抢回来（否则会“跳到别的格”）
           if (selectedRowRef.current === row.id) {
@@ -1368,6 +1387,15 @@ export function SheetTable({
     ct: condText,
     cm: condMode,
   }), [query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode])
+
+  // 筛选条件一变（顶部查找、按列按内容筛选、颜色/条件筛选）就把视图回到结果顶部：
+  // 结果变少后旧的滚动位置会被压到列表末尾，看起来就像“跳到了搜索结果的最后一行”
+  const lastFilterSigRef = useRef(filterSig)
+  useEffect(() => {
+    if (lastFilterSigRef.current === filterSig) return
+    lastFilterSigRef.current = filterSig
+    resetViewScroll()
+  }, [filterSig])
 
   const displayed = useMemo(() => {
     if (passCacheRef.current.sig !== filterSig) passCacheRef.current = { sig: filterSig, map: new WeakMap() }
@@ -2147,12 +2175,17 @@ export function SheetTable({
     })
   }
 
-  function handleQueryChange(value: string) {
-    setQuery(value)
-    // 结果变少后原来的滚动位置会被压到底部，看起来像“直接跳到最后一行的搜索结果”，这里回到顶部
+  // 筛选条件一变就把视图回到结果顶部：结果变少后旧的滚动位置会被压到列表末尾，
+  // 看起来就像“跳到了搜索结果的最后一行”（在输入事件里立刻复位，不会先闪一下末尾再回顶）
+  function resetViewScroll() {
     setScrollTop(0)
     if (boxRef.current) boxRef.current.scrollTop = 0
     requestAnimationFrame(() => { if (boxRef.current) boxRef.current.scrollTop = 0 })
+  }
+
+  function handleQueryChange(value: string) {
+    setQuery(value)
+    resetViewScroll()
     if (!value.trim()) return
     // 全局查找针对全部数据，输入时自动取消可能遮挡结果的筛选
     setFilters({})
@@ -2168,8 +2201,7 @@ export function SheetTable({
   }
 
   function clearAllFilters() {
-    setScrollTop(0)
-    if (boxRef.current) boxRef.current.scrollTop = 0
+    resetViewScroll()
     setFilters({})
     setFilterQuery({})
     setColorBg(new Set())
@@ -2228,56 +2260,48 @@ export function SheetTable({
 
   function startCellEdit(row: Row, colKey: string, initial?: string) {
     if (readOnly) return
-    editingCellRef.current = { rowId: row.id, colKey }
-    setEditingCell({ rowId: row.id, colKey })
-    setEditValue(initial ?? String(row.data[colKey] ?? ''))
-    // 空白行：立刻打开编辑框（不卡不闪），同时后台把这一行真正建出来，
-    // 之后所有输入/回车都写这条真实行，不会因为临时行位置变化把内容写到别的行
-    if (row._blank) void materializeBlankRow(row, colKey)
+    // 空白行：先把它变成列表里的一条临时行（id、行号都固定），输入过程中编辑框不会重挂载，
+    // 也就不会出现“刚打一个字就闪一下、已输入的内容消失”的问题
+    let target = row
+    if (row._blank && !row._temp) {
+      const tempRow: Row = {
+        id: nextTempRowId(),
+        rowIndex: row.rowIndex,
+        data: { ...row.data },
+        version: 0,
+        _blank: true,
+        _temp: true,
+      }
+      updateRows([...rowsRef.current, tempRow].sort((a, b) => a.rowIndex - b.rowIndex))
+      setPinnedIds(prev => {
+        const s = new Set(prev)
+        s.add(tempRow.id)
+        return s
+      })
+      target = tempRow
+      applySelection(tempRow.id, colKey)
+    }
+    editingCellRef.current = { rowId: target.id, colKey }
+    setEditingCell({ rowId: target.id, colKey })
+    setEditValue(initial ?? String(target.data[colKey] ?? ''))
   }
 
-  // 把正在编辑的空白行落库，并把编辑目标切到真实行（文字保持原样）
-  async function materializeBlankRow(blank: Row, colKey: string) {
-    if (materializingRef.current === blank.id) return
-    materializingRef.current = blank.id
-    try {
-      const res = await fetch('/api/rows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, data: { ...blank.data }, rowIndex: blank.rowIndex }),
-      })
-      const json = await res.json().catch(() => null)
-      const created = json?.row as Row | undefined
-      if (!created) return
-      // 取编辑框里此刻的真实内容（用户可能已经多打了几个字）
-      const inputEl = rootRef.current?.querySelector(
-        `input[data-row-id="${blank.id}"][data-col-key="${colKey}"]`,
-      ) as HTMLInputElement | null
-      const current = inputEl ? inputEl.value : ''
-      if (!editingCellRef.current || editingCellRef.current.rowId !== blank.id) {
-        // 用户已经结束编辑，直接落一行空行（内容会在后续提交里保存）
-        updateRows([...rowsRef.current, created].sort((a, b) => a.rowIndex - b.rowIndex))
-        setPinnedIds(prev => new Set(prev).add(created.id))
-        return
-      }
-      // 切换编辑目标时旧输入框会卸载并触发 blur，这里标记跳过，避免重复建行
-      skipCommitRef.current = true
-      updateRows([...rowsRef.current, created].sort((a, b) => a.rowIndex - b.rowIndex))
-      setPinnedIds(prev => new Set(prev).add(created.id))
-      editingCellRef.current = { rowId: created.id, colKey }
-      setEditingCell({ rowId: created.id, colKey })
-      setEditValue(current)
-    } catch {
-    } finally {
-      materializingRef.current = null
-    }
+  // 撤销本次空白行编辑：把临时行从列表里移除，不留空行（真实行不受影响）
+  function dropTempRow(rowId: number) {
+    const target = rowsRef.current.find(r => r.id === rowId)
+    if (!target?._temp) return
+    updateRows(rowsRef.current.filter(r => r.id !== rowId))
+    setPinnedIds(prev => {
+      if (!prev.has(rowId)) return prev
+      const s = new Set(prev)
+      s.delete(rowId)
+      return s
+    })
+    if (selectedRowRef.current === rowId) applySelection(null, null)
   }
 
   function commitCellEdit() {
-    if (skipCommitRef.current) { skipCommitRef.current = false; return }
     if (!editingCell) return
-    // 空白行还在建行：交给 materializeBlankRow 处理，避免同一个空白行建出多行
-    if (editingCell.rowId < 0 && materializingRef.current === editingCell.rowId) return
     // 拼音输入法组合过程中 editValue 可能是旧值，直接取输入框里的真实内容
     const inputEl = rootRef.current?.querySelector(
       `input[data-row-id="${editingCell.rowId}"][data-col-key="${editingCell.colKey}"]`,
@@ -2301,6 +2325,11 @@ export function SheetTable({
     window.setTimeout(flushPendingRemote, 60)
     const row = rowsRef.current.find(r => r.id === cell.rowId)
     if (row) {
+      // 空白行临时行没有输入内容就撤掉，不新建空行
+      if (row._temp && String(finalValue ?? '').trim() === '') {
+        dropTempRow(row.id)
+        return
+      }
       const raw = row.data[cell.colKey] ?? ''
       if (String(raw) !== finalValue) saveCell(row, cell.colKey, finalValue)
     } else {
@@ -3298,6 +3327,8 @@ export function SheetTable({
                                   onChange={e => {
                                     const value = e.target.value
                                     setSearchFilter(value)
+                                    // 输入名字筛选后结果变少，视图回到第一条结果，不跳到列表最后一行
+                                    resetViewScroll()
                                     const isNameCol = /名字|姓名|名称/.test(c.label)
                                     // 名字列按内容筛选时自动清除其他筛选；其他列保留已有条件，便于多条件组合
                                     if (isNameCol) {
@@ -3549,7 +3580,7 @@ export function SheetTable({
                       style={{ border: '1px solid #000' }}
                       className={`p-1 text-xs text-gray-600 cursor-pointer ${isRowSel || isMultiSel ? orangeBox : ''}`}
                     >
-                      {r._blank ? '' : start + i + 1}
+                      {r._blank && !r._temp ? '' : start + i + 1}
                     </td>
                     {cols.map((c, ci) => {
                       const merge = r.data.__merge as any
@@ -3668,7 +3699,7 @@ export function SheetTable({
                                 if (e.nativeEvent.isComposing || composingRef.current) return
                                 // 回车保存后把焦点交回单元格输入代理，方便继续用键盘修改和移动
                                 if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); focusCellSurface() }
-                                if (e.key === 'Escape') { e.preventDefault(); clearDraft(r.id, c.key); editingCellRef.current = null; setEditingCell(null); focusCellSurface() }
+                                if (e.key === 'Escape') { e.preventDefault(); clearDraft(r.id, c.key); editingCellRef.current = null; setEditingCell(null); dropTempRow(r.id); focusCellSurface() }
                               }}
                               className="absolute inset-0 m-0 h-full w-full border-0 bg-transparent p-1 outline-none select-text [font:inherit] [color:inherit] [text-align:inherit]"
                             />
