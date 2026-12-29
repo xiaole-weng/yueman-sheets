@@ -472,6 +472,9 @@ export function SheetTable({
   // 本机已改、服务端还没确认的格子：行号 → (列 → 值)。
   // 实时同步推来整行数据时用它兜底，避免把刚输入、还在保存中的格子覆盖掉
   const pendingCellsRef = useRef(new Map<number, Map<string, any>>())
+  // 本机最近编辑过这一行的时间：网络/数据库慢时，远端回传的整行快照常常是“改之前”的版本，
+  // 直接应用会把刚录进去的内容盖掉（闪一下 / 慢慢消失），所以这段时间内一律不采用远端整行快照
+  const localEditAtRef = useRef(new Map<number, number>())
   const copiedRef = useRef<{ rows: string[][]; styles: Array<Array<Record<string, any>>>; startRow: number; startCol: number } | null>(null)
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
@@ -792,6 +795,9 @@ export function SheetTable({
       touched = true
       let replacedRenderKey: number | undefined
       const existing = byId.get(item.id)
+      // 本机刚改过这一行：短时间内不接受远端整行快照（慢网/慢库时回传的是旧版本，会把刚录的内容盖掉）
+      const localEditedAt = localEditAtRef.current.get(item.id)
+      if (localEditedAt && Date.now() - localEditedAt < 20000) return
       // 本地刚改、还没落库的格子：远端推来的整行数据里没有它，直接覆盖会把刚输入的内容抹掉（闪一下/慢慢消失）。
       // 这里把这些格子叠加回去，等服务端那次保存返回后自然一致
       const pendingCells = pendingCellsRef.current.get(item.id)
@@ -1182,6 +1188,7 @@ export function SheetTable({
   async function saveCell(row: Row, key: string, value: any) {
     if (readOnly) return
     writeSeqRef.current += 1
+    localEditAtRef.current.set(row.id, Date.now())
     // 日期列只输入月/日时，自动补全为完整年月日再保存
     const label = cols.find(c => c.key === key)?.label || ''
     if (/日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(label)) value = normalizeDateInput(value)
