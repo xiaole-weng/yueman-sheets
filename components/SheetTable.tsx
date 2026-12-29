@@ -1694,6 +1694,93 @@ export function SheetTable({
     return Number.isInteger(v) ? String(v) : v.toFixed(2)
   }
 
+  // 单元格“看起来”的背景色/文字色：行状态（✅/❌/🟢）会整行改色，这里按实际显示的颜色算
+  function effectiveColors(row: Row, colKey: string) {
+    const status = rowStatusOf(row)
+    const styles = (row.data.__styles || {}) as Record<string, any>
+    const st = status ? {} : (styles[colKey] || {})
+    const bg = status === '✅' ? '#c6efce' : normColor(st.bg)
+    const font = status === '❌' ? '#dc2626' : status === '🟢' ? '#1d4ed8' : normColor(st.font)
+    return { bg, font }
+  }
+
+  // 工作簿统计条：全部按“当前筛选后的行”统计，月份/当天跟随当前系统时间自动变
+  const stats = useMemo(() => {
+    const now = new Date()
+    const curY = now.getFullYear()
+    const curM = now.getMonth() + 1
+    const curD = now.getDate()
+    const pickCol = (...patterns: RegExp[]) => {
+      for (const re of patterns) {
+        const col = cols.find(c => re.test(String(c.label ?? '')) || re.test(String(c.key ?? '')))
+        if (col) return col
+      }
+      return null
+    }
+    const principalCol = pickCol(/本金/, /放款金额/, /借款金额/)
+    const profitCol = pickCol(/利润/, /收益/, /利息/)
+    const overdueCol = pickCol(/逾期/)
+    const payDateCol = pickCol(/收款时间|回款时间|收款日期|回款日期/, /收款|回款/)
+
+    // 本金只统计“看起来是白底/无填充 + 黑字”的格子
+    const plainCell = (row: Row, colKey: string) => {
+      const { bg, font } = effectiveColors(row, colKey)
+      const bgPlain = bg === '__none__' || bg === '#FFFFFF'
+      const fontPlain = font === '__none__' || font === '#000000'
+      return bgPlain && fontPlain
+    }
+
+    let principalSum = 0
+    let principalCount = 0
+    let profitMonth = 0
+    let profitToday = 0
+    let overdueMonth = 0
+
+    displayed.forEach(row => {
+      if (principalCol && plainCell(row, principalCol.key)) {
+        const raw = String(row.data[principalCol.key] ?? '').trim()
+        if (raw !== '') principalCount += 1
+        const n = toNum(row.data[principalCol.key])
+        if (n !== null) principalSum += n
+      }
+      if (!payDateCol) return
+      const p = parseDate(String(row.data[payDateCol.key] ?? ''))
+      if (!p) return
+      const sameMonth = p.y === curY && p.mo === curM
+      const sameDay = sameMonth && p.d != null && p.d === curD
+      if (sameMonth && profitCol) {
+        const n = toNum(row.data[profitCol.key])
+        if (n !== null) profitMonth += n
+      }
+      if (sameDay && profitCol) {
+        const n = toNum(row.data[profitCol.key])
+        if (n !== null) profitToday += n
+      }
+      if (sameMonth && overdueCol) {
+        const n = toNum(row.data[overdueCol.key])
+        if (n !== null) overdueMonth += n
+      }
+    })
+
+    return {
+      monthLabel: `${curM}月`,
+      dayLabel: `${curM}/${curD}`,
+      principalCol,
+      profitCol,
+      overdueCol,
+      payDateCol,
+      principalSum,
+      principalCount,
+      profitMonth,
+      profitToday,
+      overdueMonth,
+    }
+  }, [displayed, cols])
+
+  function fmtMoney(v: number) {
+    return v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+  }
+
   async function clearAllRows() {
     if (readOnly) return
     if (!confirm('清除所有数据行内容？表头保留')) return
@@ -3029,15 +3116,17 @@ export function SheetTable({
 
   // 输入代理：只有“用户真的按了键”才算输入；其他软件热键直接注入的文字一律丢弃，
   // 避免莫名其妙往其它单元格里填内容
-  function seedFromCapture(el: HTMLInputElement, rowId: number, colKey: string) {
+  function seedFromCapture(el: HTMLInputElement, rowId: number, colKey: string, fromComposition = false) {
     const text = el.value
     if (!text) return
     // 注意：这里绝对不能因为“按键时间较早”就把输入框清空。
     // 之前用 800ms 判断外部工具注入文字，结果正常快速输入（点击后立刻打字）也会被清掉，
     // 表现就是“刚打的字闪一下就没了”，已去掉这个判断。
     // 以“当前真正选中的单元格”为准：刚点了别的格子就立刻输入时，也不会把字写到上一格
-    const targetRowId = selectedRowRef.current != null ? selectedRowRef.current : rowId
-    const targetColKey = selectedColRef.current || colKey
+    // fromComposition=true 是输入法上屏后补进来的文字：必须写回“当时打字的那一格”，
+    // 不能跟着当前选区走，否则刚好换了格，刚打的字就跑到下一行去了
+    const targetRowId = fromComposition ? rowId : (selectedRowRef.current != null ? selectedRowRef.current : rowId)
+    const targetColKey = fromComposition ? colKey : (selectedColRef.current || colKey)
     const row = allRows.find(item => item.id === targetRowId)
     if (!row || !targetColKey || readOnly) { el.value = ''; return }
     // 已经在编辑这一格（组合结束的兜底会和 change 重复触发）：不要重复进入，也不清空已输入的文字
@@ -3050,9 +3139,25 @@ export function SheetTable({
   // 编辑中：内容变化即时同步给别人（拼音组合中的半截拼音不推）
   function handleEditorChange(e: React.ChangeEvent<HTMLInputElement>, row: Row, colKey: string) {
     if ((e.nativeEvent as any).isComposing || composingRef.current) return
-    editValueRef.current = e.currentTarget.value
-    lastSentDraftRef.current = e.currentTarget.value
-    pushDraft(draftRowId(row), colKey, e.currentTarget.value)
+    const value = e.currentTarget.value
+    const cur = editingCellRef.current
+    // 手速快时会出现“这一格已经提交、甚至已经点到下一格了，最后几个字才落进旧输入框”的情况。
+    // 以前这些字只更新缓存、随输入框一起被卸载，就丢了（看到的“闪一下，字少了”）。
+    // 这里直接按格保存，晚到的字符也不会丢
+    if (!cur || cur.rowId !== row.id || cur.colKey !== colKey) {
+      editValueRef.current = value
+      if (!readOnly && !row._blank) {
+        const live = rowsRef.current.find(r => r.id === row.id)
+        if (live && String(live.data[colKey] ?? '') !== value) {
+          updateRows(rowsRef.current.map(r => (r.id === row.id ? { ...r, data: { ...r.data, [colKey]: value } } : r)))
+          void saveCell(live, colKey, value)
+        }
+      }
+      return
+    }
+    editValueRef.current = value
+    lastSentDraftRef.current = value
+    pushDraft(draftRowId(row), colKey, value)
   }
 
   function handleEditorKeyDown(e: React.KeyboardEvent<HTMLInputElement>, row: Row, colKey: string) {
@@ -3089,6 +3194,13 @@ export function SheetTable({
     if (e.key === 'Enter') {
       // 和 WPS 一致：选中状态按回车是往下走一格，要改内容用 F2 或再次点击
       e.preventDefault()
+      // 输入法刚上屏、还没来得及进编辑态时按了回车：先把这段文字存进当前格，
+      // 否则它只留在即将被卸载的输入框里，表现就是“刚打的字闪一下、跑到下一行”
+      const typed = e.currentTarget.value
+      if (typed && row && colKey && !readOnly) {
+        e.currentTarget.value = ''
+        void saveCell(row, colKey, typed)
+      }
       moveSelectionCell('ArrowDown')
       return
     }
@@ -3118,8 +3230,12 @@ export function SheetTable({
     }
     if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault()
+      e.currentTarget.value = ''
       if (readOnly) return
-      if (rangeSel) { void clearSelectionCells(); return }
+      // 单格直接用“只改这一格”的保存接口：走批量接口时行数据会被整行覆盖，
+      // 慢网下容易和别的格子互相打架，看起来就是“Del 清了又回来”
+      const single = !rangeSel || (rangeSel.rowA === rangeSel.rowB && rangeSel.colA === rangeSel.colB)
+      if (!single) { void clearSelectionCells(); return }
       if (row && colKey) void saveCell(row, colKey, '')
       else if (row) void clearRow(row)
     }
@@ -3177,7 +3293,8 @@ export function SheetTable({
     if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput) {
       if (readOnly) return
       e.preventDefault()
-      if (rangeSel) { void clearSelectionCells(); return }
+      const singleCell = !rangeSel || (rangeSel.rowA === rangeSel.rowB && rangeSel.colA === rangeSel.colB)
+      if (!singleCell) { void clearSelectionCells(); return }
       if (selectedRow != null) {
         const r = rowsRef.current.find(x => x.id === selectedRow)
         if (r) {
@@ -3199,8 +3316,10 @@ export function SheetTable({
         else if (!readOnly) void pasteAtSelection()
         return
       }
-      if (editingCell) return
       if (isEditableTarget()) return
+      // 焦点已经不在任何输入框上、这一格却还停在“编辑中”（刚换格的瞬间很容易这样）：
+      // 先把它保存下来，否则输入框一卸载，最后打的几个字就没了
+      if (editingCell || editingCellRef.current) commitCellEdit()
       const tag = (document.activeElement as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       const root = rootRef.current
@@ -3217,6 +3336,15 @@ export function SheetTable({
         }
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') copySelection()
+      // 焦点不在表格里（例如点过工具栏）时，Delete/Backspace 同样要能清空当前选中的单元格
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !readOnly) {
+        const cellRow = rowsRef.current.find(item => item.id === selectedRowRef.current)
+        if (cellRow && selectedColRef.current) {
+          e.preventDefault()
+          void saveCell(cellRow, selectedColRef.current, '')
+          return
+        }
+      }
       // 焦点不在表格内时，方向键同样可以移动选中单元格
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
         (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
@@ -3528,6 +3656,41 @@ export function SheetTable({
               )
             })}
           </div>
+        </div>
+      )}
+
+      {(stats.principalCol || stats.profitCol || stats.overdueCol) && (
+        <div className="flex flex-wrap items-stretch gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm text-[14px]">
+          {stats.principalCol && (
+            <>
+              <div className="flex min-w-[150px] flex-1 flex-col rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5">
+                <span className="text-[12px] text-slate-500">本金 · 求和（白底黑字）</span>
+                <span className="text-[17px] font-semibold text-slate-800 tabular-nums">{fmtMoney(stats.principalSum)}</span>
+              </div>
+              <div className="flex min-w-[150px] flex-1 flex-col rounded-lg border border-slate-100 bg-slate-50 px-3 py-1.5">
+                <span className="text-[12px] text-slate-500">本金 · 计数（白底黑字）</span>
+                <span className="text-[17px] font-semibold text-slate-800 tabular-nums">{stats.principalCount}</span>
+              </div>
+            </>
+          )}
+          {stats.profitCol && stats.payDateCol && (
+            <>
+              <div className="flex min-w-[150px] flex-1 flex-col rounded-lg border border-slate-100 bg-blue-50 px-3 py-1.5">
+                <span className="text-[12px] text-slate-500">利润 · 本月（{stats.monthLabel}收款）</span>
+                <span className="text-[17px] font-semibold text-blue-700 tabular-nums">{fmtMoney(stats.profitMonth)}</span>
+              </div>
+              <div className="flex min-w-[150px] flex-1 flex-col rounded-lg border border-slate-100 bg-blue-50 px-3 py-1.5">
+                <span className="text-[12px] text-slate-500">利润 · 当天（{stats.dayLabel}收款）</span>
+                <span className="text-[17px] font-semibold text-blue-700 tabular-nums">{fmtMoney(stats.profitToday)}</span>
+              </div>
+            </>
+          )}
+          {stats.overdueCol && stats.payDateCol && (
+            <div className="flex min-w-[150px] flex-1 flex-col rounded-lg border border-slate-100 bg-amber-50 px-3 py-1.5">
+              <span className="text-[12px] text-slate-500">逾期 · 本月（{stats.monthLabel}收款）</span>
+              <span className="text-[17px] font-semibold text-amber-700 tabular-nums">{fmtMoney(stats.overdueMonth)}</span>
+            </div>
+          )}
         </div>
       )}
 
@@ -3976,8 +4139,13 @@ export function SheetTable({
                             applySelection(r.id, c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
                             setAllSelected(false)
-                            // 选中后交给新渲染的输入代理（autoFocus），不要聚焦旧格的输入框，否则会触发多余滚动
-                            if (!captureRef.current) rootRef.current?.focus()
+                            // 选中后把焦点交给这一格的输入代理：同一格重复点击时输入框不会重新挂载，
+                            // 必须显式聚焦，否则键盘（Delete/直接输入）根本没落到单元格上
+                            const cellInput = rootRef.current?.querySelector(
+                              `input[data-row-id="${r.id}"][data-col-key="${c.key}"]`,
+                            ) as HTMLInputElement | null
+                            if (cellInput) cellInput.focus({ preventScroll: true })
+                            else rootRef.current?.focus()
                           }}
                           onMouseEnter={() => {
                             if (!draggingRef.current || !draggingStartRef.current) return
@@ -4050,8 +4218,9 @@ export function SheetTable({
                                     lastSentDraftRef.current = el.value
                                     pushDraft(draftRowId(r), c.key, el.value)
                                   } else {
-                                    // change 事件紧随其后，这里等一拍兜底，输入法不触发 change 时也不会丢字
-                                    window.setTimeout(() => { if (el.value) seedFromCapture(el, r.id, c.key) }, 0)
+                                    // change 事件紧随其后，这里等一拍兜底，输入法不触发 change 时也不会丢字。
+                                    // 必须写回“当时输入的这一格”（true），不能跟着当前选区走
+                                    window.setTimeout(() => { if (el.value) seedFromCapture(el, r.id, c.key, true) }, 0)
                                   }
                                 }}
                                 className={isEditing

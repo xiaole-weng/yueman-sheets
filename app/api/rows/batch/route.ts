@@ -33,11 +33,17 @@ export async function POST(req: NextRequest) {
   const queue: Array<() => Promise<void>> = rows.map((r, index) => {
     if (r && Number.isFinite(Number(r.id)) && Number(r.id) > 0) {
       return async () => {
-        // 必须递增版本号：其他端靠版本号判断是否需要更新，不递增会导致“填色/批量粘贴不同步”
-        await prisma.excelRow.updateMany({
-          where: { id: Number(r.id), sheetId: sheetId! },
-          data: { data: r.data, version: { increment: 1 }, updatedAt: new Date() },
-        })
+        // 整行内容被清空（__deleted）：真的把这一行删掉。
+        // 以前只把整行数据写回去，行还在、内容也容易被下一次同步带回来，看起来就是“清不掉”
+        if (r.data && r.data.__deleted) {
+          await prisma.excelRow.deleteMany({ where: { id: Number(r.id), sheetId: sheetId! } })
+        } else {
+          // 必须递增版本号：其他端靠版本号判断是否需要更新，不递增会导致“填色/批量粘贴不同步”
+          await prisma.excelRow.updateMany({
+            where: { id: Number(r.id), sheetId: sheetId! },
+            data: { data: r.data, version: { increment: 1 }, updatedAt: new Date() },
+          })
+        }
         savedRows[index] = null
       }
     }
