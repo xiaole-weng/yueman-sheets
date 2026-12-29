@@ -410,6 +410,8 @@ export function SheetTable({
   const lastLoadAtRef = useRef(0)
   // 拼音输入法组合中：此时不能改写受控值，否则首个字母会被吞掉
   const composingRef = useRef(false)
+  // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
+  const composingBufRef = useRef('')
   // 筛选结果缓存（按行对象复用，筛选条件变化时整体失效）
   const passCacheRef = useRef<{ sig: string; map: WeakMap<Row, boolean> }>({ sig: '', map: new WeakMap() })
   const writeSeqRef = useRef(0)
@@ -705,7 +707,16 @@ export function SheetTable({
       if (editingCellRef.current?.rowId === item.id) return
       touched = true
       const existing = byId.get(item.id)
+      // 版本号没变说明这条数据和我本地完全一致（多半是我自己刚保存后又被推送回来），直接跳过，避免无谓重渲染
+      if (existing && existing.version === item.version) return
       if (!existing || existing.rowIndex !== item.rowIndex) orderChanged = true
+      // 本地刚粘贴/新建的临时行（负数 id）已经把内容显示在同一个行位置，
+      // 这里直接用服务端的真实行替换掉它，否则同一行会短暂显示两次（看着像重复粘贴再闪掉）
+      if (!existing) {
+        for (const [tempId, tempRow] of byId) {
+          if (tempId < 0 && tempRow.rowIndex === item.rowIndex) { byId.delete(tempId); break }
+        }
+      }
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version })
@@ -2849,30 +2860,26 @@ export function SheetTable({
           const text = e.clipboardData.getData('text/plain')
           if (text) void pasteAtSelection(text)
         }}
-        // 还没进入编辑就开始拼音输入时，浏览器是在整个表格容器上组合首字母的。
-        // 这里把组合内容实时镜像到编辑框，避免“首个字母被省略 / 整段丢失”
+        // 还没进入编辑就在选中的单元格上打字：此时输入法把组合过程挂在表格容器上。
+        // 组合期间只缓存内容、绝不抢焦点（抢焦点会中断组合，首个字母就丢了），
+        // 组合结束后再打开编辑框并带上完整文字。
         onCompositionStart={e => {
           if ((e.target as HTMLElement)?.tagName === 'INPUT') return
-          const row = allRows.find(r => r.id === selectedRowRef.current)
-          if (row && selectedColRef.current && !readOnly) {
-            composingRef.current = true
-            startCellEdit(row, selectedColRef.current, '')
-          }
+          composingRef.current = true
+          composingBufRef.current = ''
         }}
         onCompositionUpdate={e => {
           if ((e.target as HTMLElement)?.tagName === 'INPUT') return
-          const input = document.querySelector('input[data-editing="1"]') as HTMLInputElement | null
-          if (input && typeof e.data === 'string') input.value = e.data
+          if (typeof e.data === 'string' && e.data) composingBufRef.current = e.data
         }}
         onCompositionEnd={e => {
           if ((e.target as HTMLElement)?.tagName === 'INPUT') return
           composingRef.current = false
-          const input = document.querySelector('input[data-editing="1"]') as HTMLInputElement | null
-          if (!input) return
-          input.value = typeof e.data === 'string' ? e.data : input.value
-          input.focus()
-          const len = input.value.length
-          try { input.setSelectionRange(len, len) } catch {}
+          const text = (typeof e.data === 'string' && e.data) ? e.data : composingBufRef.current
+          composingBufRef.current = ''
+          const row = allRows.find(r => r.id === selectedRowRef.current)
+          if (!text || !row || !selectedColRef.current || readOnly) return
+          startCellEdit(row, selectedColRef.current, text)
         }}
         onScroll={e => {
           if (restoringScrollRef.current) return
