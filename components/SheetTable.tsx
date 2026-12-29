@@ -1172,6 +1172,13 @@ export function SheetTable({
     const label = cols.find(c => c.key === key)?.label || ''
     if (/日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(label)) value = normalizeDateInput(value)
     const prevSnapshot = rowsRef.current
+    // 状态列下拉等不经过 startCellEdit 的保存路径，这里同样把该行固定显示，避免被筛选条件筛掉后“变空再出现”
+    setPinnedIds(prev => {
+      if (prev.has(row.id)) return prev
+      const s = new Set(prev)
+      s.add(row.id)
+      return s
+    })
     const next = { ...row, data: { ...row.data, [key]: value } }
     // 清空最后一个单元格后整行已无内容，直接删除该行，不保留空行号
     if (String(value ?? '').trim() === '' && cols.every(c => String(next.data[c.key] ?? '').trim() === '')) {
@@ -2466,6 +2473,15 @@ export function SheetTable({
 
   function startCellEdit(row: Row, colKey: string, initial?: string) {
     if (readOnly) return
+    // 正在编辑的这行从这里开始就“置顶显示”：
+    // 有查找/筛选条件时，编辑后这一行可能不再匹配条件而被筛掉（文字先变空），
+    // 等实时同步把它拉回来又出现——这就是“先变空再出现”的闪烁。从这里固定住就不会再消失。
+    setPinnedIds(prev => {
+      if (prev.has(row.id)) return prev
+      const s = new Set(prev)
+      s.add(row.id)
+      return s
+    })
     // 空白行：先把它变成列表里的一条临时行（id、行号都固定），输入过程中编辑框不会重挂载，
     // 也就不会出现“刚打一个字就闪一下、已输入的内容消失”的问题
     let target = row
