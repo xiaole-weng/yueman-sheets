@@ -22,8 +22,8 @@ type FilterState = {
 type RangeSel = { rowA: number; rowB: number; colA: number; colB: number }
 
 const ROW_H = 34
-// “别人正在输入”的蓝字草稿总开关（见 pushDraft 的说明）
-const DRAFTS_ENABLED = false
+// “别人正在输入”的蓝字草稿总开关（自己账号的草稿已在 SSE 回调里过滤，不会再自己闪自己）
+const DRAFTS_ENABLED = true
 const BLANK_COUNT = 20
 // 正在录入的空白行先以“临时行”进入列表：id 固定不变，输入过程中行不会重建，
 // 也不会因为行号变化把内容写到别的行；提交后再用真实行替换它
@@ -1013,13 +1013,27 @@ export function SheetTable({
         const list = Array.isArray(payload?.drafts) ? payload.drafts : []
         const myId = meRef.current?.id
         const next: Record<string, string> = {}
+        const draftRowIds: number[] = []
         list.forEach((item: any) => {
           // 过滤掉自己账号的草稿：否则自己刚提交的格子会先显示蓝色草稿文字、随后被正式内容替换，
           // 看起来就是“闪一下、内容消失”。（不同账号之间照常实时显示）
           if (myId != null && Number(item?.updatedBy) === myId) return
           const text = String(item?.value ?? '')
-          if (text) next[`${item.rowId}:${item.colKey}`] = text
+          if (text) {
+            next[`${item.rowId}:${item.colKey}`] = text
+            const rid = Number(item.rowId)
+            if (Number.isFinite(rid) && rid > 0) draftRowIds.push(rid)
+          }
         })
+        // 正在被别人编辑的行即使在当前筛选条件之外，也要先显示出来，否则管理员根本看不到用户在录什么
+        if (draftRowIds.length) {
+          setPinnedIds(prev => {
+            let hasNew = false
+            const s = new Set(prev)
+            draftRowIds.forEach(id => { if (!s.has(id)) { s.add(id); hasNew = true } })
+            return hasNew ? s : prev
+          })
+        }
         setRemoteDrafts(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
       } catch {}
     })
@@ -1744,7 +1758,10 @@ export function SheetTable({
     let profitToday = 0
     let overdueMonth = 0
 
-    displayed.forEach(row => {
+    // 统计口径固定：不管表格当前怎么筛选/查找，都按整表所有数据行统计
+    const allDataRows = rows.filter(r => !r.data.__deleted && !r.data.__summary && !r.data.__empty)
+
+    allDataRows.forEach(row => {
       if (principalCol && plainCell(row, principalCol.key)) {
         const raw = String(row.data[principalCol.key] ?? '').trim()
         if (raw !== '') principalCount += 1
@@ -1783,7 +1800,7 @@ export function SheetTable({
       profitToday,
       overdueMonth,
     }
-  }, [displayed, cols])
+  }, [rows, cols])
 
   function fmtMoney(v: number) {
     return v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
@@ -2493,11 +2510,10 @@ export function SheetTable({
     setSelectedCol(colKey)
   }
 
-  // 正在编辑的内容实时推给别人（管理员也能看到用户当前输入到哪），节流 100ms
+  // 正在编辑的内容实时推给别人（管理员也能看到用户当前输入到哪），节流 260ms
   function pushDraft(rowId: number, colKey: string, value: string, immediate = false) {
-    // “别人正在输入”的蓝字草稿暂时关闭：它每 100ms 发一次请求、回来还会触发整表重渲染，
-    // 在你打字时表现为格子里的字闪一下、变成蓝色又变回黑色，还会拖慢本来就很慢的服务器。
-    // 输入稳定性优先，需要时再用更轻的方式重做
+    // 只有真正在编辑时才推。自己账号的草稿会在 SSE 回调里被过滤掉，不会“自己闪自己”；
+    // 服务端约 0.36 秒下发一次，管理员那边能实时看到正在输入的文字，同时不拖慢录入
     if (!DRAFTS_ENABLED) return
     const send = () => {
       void fetch(`/api/sheets/${sheetId}/drafts`, {
@@ -2515,28 +2531,12 @@ export function SheetTable({
     draftTimerRef.current = setTimeout(() => {
       draftTimerRef.current = null
       send()
-    }, 100)
+    }, 260)
   }
 
-  // 兜底：编辑过程中每 0.7 秒把输入框里的真实内容推一次。即使输入法组合把 onChange 拦住了，
-  // 正在查看的管理员也能实时看到“正在输入”的文字
-  useEffect(() => {
-    if (!editingCell) return
-    const { rowId, colKey } = editingCell
-    const timer = setInterval(() => {
-      if (editingCellRef.current?.rowId !== rowId) return
-      const row = rowsRef.current.find(r => r.id === rowId)
-      if (!row) return
-      const el = rootRef.current?.querySelector(
-        `input[data-row-id="${rowId}"][data-col-key="${colKey}"]`,
-      ) as HTMLInputElement | null
-      const value = el?.value ?? ''
-      if (!value || value === lastSentDraftRef.current) return
-      lastSentDraftRef.current = value
-      pushDraft(draftRowId(row), colKey, value, true)
-    }, 700)
-    return () => clearInterval(timer)
-  }, [editingCell, sheetId])
+  // 兜底推送已经去掉：现在“每次内容变化”和“输入法上屏”都会推一次，
+  // 再挂一个定时器只会白白多发请求，拖慢本来就很慢的服务器
+
 
   // 空白行变成临时行后输入框是新节点：渲染完把刚输入的字补回去，避免“首字被吃掉”
   useLayoutEffect(() => {
@@ -2695,6 +2695,8 @@ export function SheetTable({
     }
     {
       // 本机也立刻把这一格的草稿文字去掉，否则自己会看到已提交的格子闪一下蓝字
+      // 同时通知服务端清掉这格的“正在输入”，管理员那边立刻换成真实内容，不用等 60 秒过期
+      void clearDraft(cell.rowId, cell.colKey)
       const draftRow = rowsRef.current.find(r => r.id === cell.rowId)
       if (draftRow) {
         const dkey = `${draftRowId(draftRow)}:${cell.colKey}`
@@ -4162,16 +4164,14 @@ export function SheetTable({
                             setRangeSel({ rowA: s.row, rowB: globalRowIdx, colA: s.col, colB: ci })
                           }}
                           onMouseUp={() => {
-                            const wasDragging = draggingRef.current
                             draggingRef.current = false
                             draggingStartRef.current = null
                             document.body.style.userSelect = ''
-                            // 第一次点击只选中（便于复制），再次点击同一单元格才进入编辑
-                            if (wasDragging && !didDragRef.current && !isStatusCol && !r._blank && clickedSelectedRef.current) {
-                              startCellEdit(r, c.key)
-                            }
+                            // 单击只选中（便于 Del 清空、Ctrl+C 复制），进入编辑一律用双击/F2/直接输入。
+                            // 以前“点第二次就进入编辑”，用户在编辑态按 Delete 只删光标处字符（光标在末尾），
+                            // 看起来就是“Del 清不掉”，所以去掉了这个行为
                           }}
-                          onDoubleClick={() => { if (!isStatusCol && r._blank) startCellEdit(r, c.key) }}
+                          onDoubleClick={() => { if (!isStatusCol && !readOnly) startCellEdit(r, c.key) }}
                           onClick={e => { e.stopPropagation() }}
                         >
                           {isStatusCol ? (

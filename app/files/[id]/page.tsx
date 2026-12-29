@@ -180,7 +180,6 @@ export default function FileDetailPage() {
 
       <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
         <div className="min-w-0">
-          <div className="mb-0.5 text-xs font-medium uppercase tracking-wider text-slate-400">当前工作簿</div>
           <h1 className="truncate text-[14px] font-semibold text-slate-800">{file.fileName}</h1>
         </div>
         <button
