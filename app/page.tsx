@@ -21,10 +21,10 @@ export default function HomePage() {
   const [online, setOnline] = useState<Array<{ userId: number; username: string; role: string }>>([])
   const [annText, setAnnText] = useState('')
   const [publishing, setPublishing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [annInfo, setAnnInfo] = useState<AnnInfo>({ announcement: null, acks: [], total: 0 })
 
   const isAdmin = role === 'admin' || role === 'super_admin'
-  const canManageShare = isAdmin
 
   useEffect(() => {
     function tick() {
@@ -52,8 +52,9 @@ export default function HomePage() {
     } catch {}
   }, [])
 
-  // 在线用户：只显示有心跳的用户，不在线的不显示
+  // 在线用户只给管理员/超级管理员看：只显示有心跳的用户，超级管理员不显示，不在线的不显示
   useEffect(() => {
+    if (!isAdmin) return
     let alive = true
     async function loadOnline() {
       try {
@@ -64,7 +65,7 @@ export default function HomePage() {
         const list = Array.isArray(data?.users) ? data.users : []
         const seen = new Set<number>()
         setOnline(list.filter((u: any) => {
-          if (!u || seen.has(u.userId)) return false
+          if (!u || u.role === 'super_admin' || seen.has(u.userId)) return false
           seen.add(u.userId)
           return true
         }).map((u: any) => ({ userId: u.userId, username: u.username, role: u.role })))
@@ -73,7 +74,7 @@ export default function HomePage() {
     void loadOnline()
     const timer = setInterval(loadOnline, 10000)
     return () => { alive = false; clearInterval(timer) }
-  }, [])
+  }, [isAdmin])
 
   // 管理员：当前公告以及已经点“确定”的用户名名单
   useEffect(() => {
@@ -143,42 +144,54 @@ export default function HomePage() {
     }
   }
 
+  async function deleteAnnouncement() {
+    const id = annInfo.announcement?.id
+    if (!id || deleting) return
+    if (!confirm('确定删除这条公告？删除后所有用户都不再看到。')) return
+    setDeleting(true)
+    try {
+      const res = await fetch(`/api/announcements?id=${id}`, { method: 'DELETE' })
+      const data: any = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        alert(data?.error || '删除公告失败')
+        return
+      }
+      setAnnInfo({ announcement: null, acks: [], total: annInfo.total })
+    } catch {
+      alert('删除公告失败，请重试')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   return (
     <div className="max-w-6xl mx-auto p-4">
-      <div className="grid md:grid-cols-2 gap-4 items-start">
-        <div className="space-y-4">
-          <div>
-            <div className="text-lg font-semibold text-slate-700 mb-2">日历</div>
-            <ChineseCalendar />
+      {/* 在线用户：置顶，只有管理员/超级管理员可见 */}
+      {isAdmin && (
+        <div className="mb-4 bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+          <div className="text-lg font-semibold text-slate-700 mb-2 flex items-center gap-2">
+            在线用户
+            <span className="rounded-full bg-green-50 px-2 py-0.5 text-sm font-medium text-green-700">{online.length}</span>
           </div>
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 flex flex-col items-center justify-center">
-            <div className="text-lg font-semibold text-slate-700 mb-2">时间</div>
-            <div className="text-lg text-slate-500" suppressHydrationWarning>{dateStr}</div>
-            <div className="text-5xl font-bold text-blue-700 mt-2 tabular-nums" suppressHydrationWarning>{timeStr}</div>
-            <div className="text-sm text-slate-400 mt-2">北京时间</div>
-          </div>
+          {online.length === 0 ? (
+            <div className="text-base text-slate-400">暂无在线用户</div>
+          ) : (
+            <ul className="flex flex-wrap gap-2">
+              {online.map(u => (
+                <li key={u.userId} className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-3 py-1 text-sm font-medium text-green-800">
+                  <span className="h-2 w-2 rounded-full bg-green-500" />
+                  {u.username}
+                  {u.role === 'admin' && <span className="text-xs text-green-600">管理员</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-            <div className="text-lg font-semibold text-slate-700 mb-2 flex items-center gap-2">
-              在线用户
-              <span className="rounded-full bg-green-50 px-2 py-0.5 text-sm font-medium text-green-700">{online.length}</span>
-            </div>
-            {online.length === 0 ? (
-              <div className="text-base text-slate-400">暂无在线用户</div>
-            ) : (
-              <ul className="flex flex-wrap gap-2">
-                {online.map(u => (
-                  <li key={u.userId} className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-green-50 px-3 py-1 text-sm font-medium text-green-800">
-                    <span className="h-2 w-2 rounded-full bg-green-500" />
-                    {u.username}
-                    {(u.role === 'admin' || u.role === 'super_admin') && (
-                      <span className="text-xs text-green-600">管理员</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+      <div className="grid md:grid-cols-2 gap-4 items-start">
+        <div>
+          <ChineseCalendar />
         </div>
 
         <div className="space-y-4">
@@ -203,8 +216,15 @@ export default function HomePage() {
               <div className="mt-3 border-t border-slate-100 pt-3">
                 {annInfo.announcement ? (
                   <>
-                    <div className="text-sm text-slate-500 mb-1">
-                      当前公告 · {new Date(annInfo.announcement.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <div className="text-sm text-slate-500">
+                        当前公告 · {new Date(annInfo.announcement.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                      </div>
+                      <button
+                        onClick={deleteAnnouncement}
+                        disabled={deleting}
+                        className="inline-flex items-center rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-sm font-medium text-red-600 transition hover:bg-red-100 active:scale-95 disabled:opacity-50"
+                      >删除公告</button>
                     </div>
                     <div className="whitespace-pre-wrap rounded-lg bg-slate-50 px-3 py-2 text-base text-slate-800">{annInfo.announcement.content}</div>
                     <div className="mt-2 text-sm font-medium text-slate-600">
@@ -229,6 +249,11 @@ export default function HomePage() {
           )}
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 h-80 flex flex-col">
+            {/* 时间放到共享顶部 */}
+            <div className="mb-2 shrink-0 flex items-baseline gap-3">
+              <span className="text-2xl font-bold text-blue-700 tabular-nums" suppressHydrationWarning>{timeStr}</span>
+              <span className="text-sm text-slate-500" suppressHydrationWarning>{dateStr}</span>
+            </div>
             <div className="text-lg font-semibold text-slate-700 mb-2 shrink-0">共享</div>
             <div className="flex-1 overflow-auto">
               {items.length === 0 ? null : (
@@ -258,7 +283,7 @@ export default function HomePage() {
                             className="inline-flex items-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700 transition hover:bg-blue-100 active:scale-95"
                           >下载</a>
                         )}
-                        {canManageShare && (
+                        {isAdmin && (
                           <button
                             onClick={() => deleteShare(it)}
                             className="inline-flex items-center rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-sm font-medium text-red-600 transition hover:bg-red-100 active:scale-95"

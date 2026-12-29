@@ -54,3 +54,13 @@ export async function POST(req: NextRequest) {
   })
   return Response.json({ announcement })
 }
+
+// 删除（撤销）公告：删除后所有用户都不再看到，确认名单也一并清掉
+export async function DELETE(req: NextRequest) {
+  const user = await requireUser()
+  if (!isAdmin(user.role)) return Response.json({ error: '仅管理员可删除公告' }, { status: 403 })
+  const id = Number(req.nextUrl.searchParams.get('id'))
+  if (!Number.isInteger(id) || id <= 0) return Response.json({ error: '公告 ID 无效' }, { status: 400 })
+  await prisma.announcement.deleteMany({ where: { id } })
+  return Response.json({ ok: true })
+}
