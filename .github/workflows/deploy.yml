@@ -2,12 +2,18 @@ name: Deploy to Fly
 on:
   push:
     branches: [main]
+# 同一时间只允许一个部署，避免两次部署同时操作同一个应用导致远程构建被取消
+concurrency:
+  group: deploy-fly
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: superfly/flyctl-actions/setup-flyctl@master
-      - run: flyctl deploy --remote-only
+      # 用 Fly 自带的远程构建机（--depot=false），Depot 构建偶尔会在收集构建痕迹阶段被取消
+      - run: flyctl deploy --remote-only --depot=false
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
