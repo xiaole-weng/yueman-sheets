@@ -3606,10 +3606,8 @@ export function SheetTable({
                             applySelection(r.id, c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
                             setAllSelected(false)
-                            // 选中后焦点落到单元格上的输入代理，键入的第一个字母（含拼音）直接进输入框
-                            const capture = captureRef.current
-                            if (capture) capture.focus()
-                            else rootRef.current?.focus()
+                            // 选中后交给新渲染的输入代理（autoFocus），不要聚焦旧格的输入框，否则会触发多余滚动
+                            if (!captureRef.current) rootRef.current?.focus()
                           }}
                           onMouseEnter={() => {
                             if (!draggingRef.current || !draggingStartRef.current) return
@@ -3643,6 +3641,9 @@ export function SheetTable({
                               <option value="🟢">🟢</option>
                             </select>
                           ) : isEditing ? (
+                            <>
+                            {/* 隐藏的占位文字保证单元格高度不变，编辑框绝对定位覆盖在上面，进入编辑不会闪 */}
+                            <span className="block w-full truncate invisible">{displayValue(c.key, val)}</span>
                             <input
                               autoFocus
                               data-editing="1"
@@ -3669,8 +3670,9 @@ export function SheetTable({
                                 if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); focusCellSurface() }
                                 if (e.key === 'Escape') { e.preventDefault(); clearDraft(r.id, c.key); editingCellRef.current = null; setEditingCell(null); focusCellSurface() }
                               }}
-                              className="h-full w-full border-0 bg-transparent p-0 outline-none select-text [font:inherit] [color:inherit]"
+                              className="absolute inset-0 m-0 h-full w-full border-0 bg-transparent p-1 outline-none select-text [font:inherit] [color:inherit] [text-align:inherit]"
                             />
+                            </>
                           ) : (
                             <span className="block w-full truncate" data-row-id={r.id} data-col-key={c.key}>
                               {remoteDrafts[`${r.id}:${c.key}`] && remoteDrafts[`${r.id}:${c.key}`] !== String(val ?? '')
