@@ -49,23 +49,20 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }),
   ])
 
-  // 增量同步：只返回上次同步后发生变化的行
+  // 增量同步：取最近 30 秒内变化的行（覆盖两次轮询的间隔）。不用“上次游标”，
+  // 机器间时钟有偏差也不会漏行，重复的行由前端按版本号忽略
   let changes: any[] = []
   let changesTruncated = false
-  const sinceParam = req.nextUrl.searchParams.get('since')
-  if (sinceParam) {
-    const since = new Date(sinceParam)
-    if (!Number.isNaN(since.getTime())) {
-      const limit = 4000
-      const list = await prisma.excelRow.findMany({
-        where: { sheetId, updatedAt: { gte: since } },
-        select: { id: true, rowIndex: true, data: true, version: true },
-        orderBy: { updatedAt: 'asc' },
-        take: limit + 1,
-      })
-      changesTruncated = list.length > limit
-      changes = list.slice(0, limit)
-    }
+  {
+    const limit = 4000
+    const list = await prisma.excelRow.findMany({
+      where: { sheetId, updatedAt: { gte: new Date(Date.now() - 30_000) } },
+      select: { id: true, rowIndex: true, data: true, version: true },
+      orderBy: { updatedAt: 'asc' },
+      take: limit + 1,
+    })
+    changesTruncated = list.length > limit
+    changes = list.slice(0, limit)
   }
 
   // 筛选条件和年份设置对整个工作表生效，所有查看者共享并持久保存

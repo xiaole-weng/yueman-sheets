@@ -13,8 +13,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       select: { ownerId: true, deletedAt: true, fileName: true, fileType: true, data: true },
     })
     if (!file || file.deletedAt) return Response.json({ error: '不存在' }, { status: 404 })
-    if (user.role === 'user' && file.ownerId !== user.id) return Response.json({ error: '无权限' }, { status: 403 })
-
+    // 只要登录成功就能下载原文件（共享里的下载不再提示无权限）
     const raw = file.data ? Buffer.from(new Uint8Array(file.data)) : Buffer.alloc(0)
     const isZip = file.fileType === 'zip' || file.fileName.toLowerCase().endsWith('.zip')
     return new Response(raw, {

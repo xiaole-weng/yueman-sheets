@@ -84,25 +84,35 @@ export default function HomePage() {
               {items.length === 0 ? null : (
                 <ul className="space-y-2">
                   {items.map(it => (
-                    <li key={it.id} className="flex items-start justify-between gap-3 border-b border-slate-100 pb-2">
-                      <div className="min-w-0">
-                        <div className="text-base font-medium truncate">{it.title}</div>
-                        {it.note && <div className="text-sm text-slate-500 mt-0.5 break-words">{it.note}</div>}
-                        {it.createdAt && (
-                          <div className="text-xs text-slate-400 mt-0.5">
-                            共享时间：{new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false })}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0 pt-0.5">
+                    <li key={it.id} className="border-b border-slate-100 pb-2">
+                      <div className="text-base font-medium truncate">{it.title}</div>
+                      {it.note && <div className="text-sm text-slate-500 mt-0.5 break-words">{it.note}</div>}
+                      {it.createdAt && (
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          共享时间：{new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                        </div>
+                      )}
+                      {/* 操作按钮紧跟内容靠左排列，不再飘到最右边 */}
+                      <div className="mt-1.5 flex items-center gap-2">
                         {it.type === 'link' && it.url && (
-                          <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-600 text-base">打开</a>
+                          <a
+                            href={it.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700 transition hover:bg-blue-100 active:scale-95"
+                          >打开</a>
                         )}
                         {it.type === 'file' && it.fileId && (
-                          <a href={`/api/files/${it.fileId}?download=1`} className="text-blue-600 text-base">下载</a>
+                          <a
+                            href={`/api/files/${it.fileId}?download=1`}
+                            className="inline-flex items-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-1 text-sm font-medium text-blue-700 transition hover:bg-blue-100 active:scale-95"
+                          >下载</a>
                         )}
                         {canManageShare && (
-                          <button onClick={() => deleteShare(it)} className="text-red-600 hover:text-red-800 text-base">删除</button>
+                          <button
+                            onClick={() => deleteShare(it)}
+                            className="inline-flex items-center rounded-lg border border-red-200 bg-red-50 px-3 py-1 text-sm font-medium text-red-600 transition hover:bg-red-100 active:scale-95"
+                          >删除</button>
                         )}
                       </div>
                     </li>

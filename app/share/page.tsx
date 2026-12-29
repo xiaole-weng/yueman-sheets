@@ -86,18 +86,27 @@ export default function SharePage() {
       ) : (
         <ul className="grid gap-3">
           {items.map(it => (
-            <li key={it.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center justify-between gap-4">
+            <li key={it.id} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
               <div>
                 <div className="font-semibold text-slate-900">{it.title}</div>
                 {it.note && <div className="text-sm text-slate-500 mt-1">{it.note}</div>}
                 {it.createdAt && <div className="text-xs text-slate-400 mt-1">共享时间：{new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false })}</div>}
               </div>
-              <div className="flex items-center gap-2">
+              {/* 按钮紧贴内容靠左，样式统一成胶囊按钮 */}
+              <div className="mt-3 flex items-center gap-2">
                 {it.type === 'link' && it.url && (
-                  <a href={it.url} target="_blank" rel="noreferrer" className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm">打开链接</a>
+                  <a
+                    href={it.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-1.5 text-sm font-medium text-blue-700 transition hover:bg-blue-100 active:scale-95"
+                  >打开链接</a>
                 )}
                 {it.type === 'file' && it.fileId && (
-                  <a href={`/api/files/${it.fileId}?download=1`} className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm">下载</a>
+                  <a
+                    href={`/api/files/${it.fileId}?download=1`}
+                    className="inline-flex items-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-1.5 text-sm font-medium text-blue-700 transition hover:bg-blue-100 active:scale-95"
+                  >下载</a>
                 )}
               </div>
             </li>

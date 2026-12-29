@@ -421,6 +421,8 @@ export function SheetTable({
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
   const composingBufRef = useRef('')
+  // 组合开始时间：万一 compositionend 丢失，用它兜底解除组合状态，避免一直收不到实时同步
+  const composingAtRef = useRef(0)
   // 本机正在编辑时暂存的远端改动，编辑结束后一次性应用
   const pendingRemoteRef = useRef<any[]>([])
   // 筛选结果缓存（按行对象复用，筛选条件变化时整体失效）
@@ -756,8 +758,8 @@ export function SheetTable({
       if (editingCellRef.current?.rowId === item.id) return
       touched = true
       const existing = byId.get(item.id)
-      // 版本号没变说明这条数据和我本地完全一致（多半是我自己刚保存后又被推送回来），直接跳过，避免无谓重渲染
-      if (existing && existing.version === item.version) return
+      // 版本号只增不减：收到比自己还旧的版本直接忽略，避免把刚编辑好的内容又覆盖回旧值（闪一下消失）
+      if (existing && existing.version >= item.version) return
       if (!existing || existing.rowIndex !== item.rowIndex) orderChanged = true
       // 本地刚粘贴/新建的临时行（负数 id）已经把内容显示在同一个行位置，
       // 这里直接用服务端的真实行替换掉它，否则同一行会短暂显示两次（看着像重复粘贴再闪掉）
@@ -899,7 +901,11 @@ export function SheetTable({
           return
         }
         // 只在拼音组合时暂停，避免打断输入；正在编辑的那一行由 applyChangedRows 单独跳过
-        if (composingRef.current) return
+        if (composingRef.current) {
+          // 组合状态超过 3 秒说明 compositionend 丢了（输入法切换/焦点丢失），必须解除，否则永远收不到同步
+          if (Date.now() - composingAtRef.current < 3000) return
+          composingRef.current = false
+        }
         const changed = Array.isArray(payload?.changes) ? payload.changes : []
         if (changed.length) queueRemoteChanges(changed)
         const realCount = rowsRef.current.filter(row => !row._blank).length
@@ -3064,7 +3070,7 @@ export function SheetTable({
         // 组合结束后再打开编辑框并带上完整文字。
         onCompositionStart={e => {
           if ((e.target as HTMLElement)?.tagName === 'INPUT') return
-          composingRef.current = true
+          composingRef.current = true; composingAtRef.current = Date.now()
           composingBufRef.current = ''
         }}
         onCompositionUpdate={e => {
@@ -3532,7 +3538,7 @@ export function SheetTable({
                                 if (composingRef.current) return
                                 pushDraft(r.id, c.key, e.currentTarget.value)
                               }}
-                              onCompositionStart={() => { composingRef.current = true }}
+                              onCompositionStart={() => { composingRef.current = true; composingAtRef.current = Date.now() }}
                               onCompositionEnd={e => {
                                 composingRef.current = false
                                 // 组合结束（选完字）立刻把完整内容同步给别人
@@ -3574,7 +3580,7 @@ export function SheetTable({
                                 const text = e.clipboardData.getData('text/plain')
                                 if (text) void pasteAtSelection(text)
                               }}
-                              onCompositionStart={() => { composingRef.current = true }}
+                              onCompositionStart={() => { composingRef.current = true; composingAtRef.current = Date.now() }}
                               onCompositionEnd={e => {
                                 composingRef.current = false
                                 const el = e.currentTarget
@@ -3646,7 +3652,7 @@ export function SheetTable({
                       value={mobileEdit.drafts[key]}
                       // 拼音组合期间不回写 state，避免手机端输入法首字母被吞
                       onChange={e => { if (composingRef.current) return; const v = e.target.value; setMobileEdit(prev => prev ? { ...prev, drafts: { ...prev.drafts, [key]: v } } : prev) }}
-                      onCompositionStart={() => { composingRef.current = true }}
+                      onCompositionStart={() => { composingRef.current = true; composingAtRef.current = Date.now() }}
                       onCompositionEnd={e => {
                         composingRef.current = false
                         const v = (e.target as HTMLTextAreaElement).value
