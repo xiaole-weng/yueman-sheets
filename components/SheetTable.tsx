@@ -457,6 +457,8 @@ export function SheetTable({
   const editValueRef = useRef('')
   // 空白行“建行”请求：同一个临时行只建一次，后面的格子等这条请求返回后按格合并写入
   const rowCreateRef = useRef(new Map<number, Promise<any>>())
+  // 刚刚提交的单元格内容：优先显示它，避免提交瞬间出现“内容回退/变空”的闪烁
+  const [commitOverlay, setCommitOverlay] = useState<Record<string, string>>({})
   const savingRef = useRef(0)
   // 提交锁：避免回车 + blur 重复提交导致重复建行
   const commitGuardRef = useRef('')
@@ -2551,6 +2553,18 @@ export function SheetTable({
     setEditingCell(null)
     // 内容已经提交，清掉“编辑中”的草稿，避免别人还看到旧文字
     clearDraft(cell.rowId, cell.colKey)
+    // 提交后这一格立刻显示刚输入的内容（不依赖后续任何状态/网络）：
+    // 这样即使实时同步、列表刷新、服务端返回晚到，也不会出现“先变空/变回旧值”的一帧闪烁
+    const overlayKey = `${cell.rowId}:${cell.colKey}`
+    setCommitOverlay(prev => ({ ...prev, [overlayKey]: finalValue }))
+    window.setTimeout(() => {
+      setCommitOverlay(prev => {
+        if (!(overlayKey in prev)) return prev
+        const copy = { ...prev }
+        delete copy[overlayKey]
+        return copy
+      })
+    }, 1200)
     {
       // 本机也立刻把这一格的草稿文字去掉，否则自己会看到已提交的格子闪一下蓝字
       const draftRow = rowsRef.current.find(r => r.id === cell.rowId)
@@ -3957,9 +3971,12 @@ export function SheetTable({
                             {/* 文字与输入框共用同一个单元格：编辑时文字隐身、由同一个输入框显示内容，
                                 进入编辑不重建 DOM，输入时不会闪；非编辑时输入框透明，作为输入代理 */}
                             <span className={`block w-full truncate ${isEditing ? 'invisible' : ''}`} data-row-id={r.id} data-col-key={c.key}>
-                              {!isEditing && remoteDrafts[draftKeyOf(r, c.key)] && remoteDrafts[draftKeyOf(r, c.key)] !== String(val ?? '')
-                                ? <span className="text-blue-600 opacity-80">{remoteDrafts[draftKeyOf(r, c.key)]}</span>
-                                : displayValue(c.key, val)}
+                              {!isEditing && commitOverlay[`${r.id}:${c.key}`] !== undefined
+                                // 刚提交的这一格：直接用提交时的内容显示，杜绝“提交瞬间内容回退/变空”的闪烁
+                                ? commitOverlay[`${r.id}:${c.key}`]
+                                : !isEditing && remoteDrafts[draftKeyOf(r, c.key)] && remoteDrafts[draftKeyOf(r, c.key)] !== String(val ?? '')
+                                  ? <span className="text-blue-600 opacity-80">{remoteDrafts[draftKeyOf(r, c.key)]}</span>
+                                  : displayValue(c.key, val)}
                             </span>
                             {(isEditing || (captureEnabled && isCellSel && !readOnly)) && (
                               // 非受控输入：打字时不触发整表重渲染，拼音输入法也不会被打断
