@@ -3775,7 +3775,20 @@ export function SheetTable({
                               </div>
                             )}
                             <div className="flex justify-end gap-2 mt-2 border-t border-black pt-2">
-                              <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={clearAllFilters}>清除筛选</button>
+                              <button
+                                className="border border-black rounded px-2 py-0.5 text-xs"
+                                onClick={() => {
+                                  // 只清除当前这一列的筛选；上方工具栏的“清除筛选”才清全部列
+                                  const col = c.key
+                                  setFilters(f => { const n = { ...f }; delete n[col]; return n })
+                                  setFilterQuery(q => { const n = { ...q }; delete n[col]; return n })
+                                  if (colorCol === col) {
+                                    setColorBg(new Set())
+                                    setColorFont(new Set())
+                                    setColorCol(null)
+                                  }
+                                }}
+                              >清除筛选</button>
                               <button className="border border-black rounded px-2 py-0.5 text-xs" onClick={() => setOpenCol(null)}>取消</button>
                               <button
                                 className="bg-blue-600 text-white rounded px-2 py-0.5 text-xs"
