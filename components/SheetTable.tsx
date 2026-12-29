@@ -412,6 +412,8 @@ export function SheetTable({
   const composingRef = useRef(false)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
   const composingBufRef = useRef('')
+  // 本机正在编辑时暂存的远端改动，编辑结束后一次性应用
+  const pendingRemoteRef = useRef<any[]>([])
   // 筛选结果缓存（按行对象复用，筛选条件变化时整体失效）
   const passCacheRef = useRef<{ sig: string; map: WeakMap<Row, boolean> }>({ sig: '', map: new WeakMap() })
   const writeSeqRef = useRef(0)
@@ -696,6 +698,25 @@ export function SheetTable({
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current)
   }, [])
 
+  function flushPendingRemote() {
+    if (editingCellRef.current) return
+    const list = pendingRemoteRef.current
+    if (!list.length) return
+    pendingRemoteRef.current = []
+    applyChangedRows(list)
+  }
+
+  function queueRemoteChanges(changed: any[]) {
+    if (!changed.length) return
+    // 本机正在单元格里打字时先缓存远端改动，打完这一格再应用，避免打字过程被整表重渲染打断
+    if (editingCellRef.current) {
+      pendingRemoteRef.current.push(...changed)
+      window.setTimeout(flushPendingRemote, 400)
+      return
+    }
+    applyChangedRows(changed)
+  }
+
   function applyChangedRows(changed: any[]) {
     if (!changed.length) return
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
@@ -777,7 +798,7 @@ export function SheetTable({
             // 正在保存/撤销时保留游标，下一次继续取同一批变更
             if (savingRef.current === 0 && !undoingRef.current) {
               const changed = Array.isArray(data?.changes) ? data.changes : []
-              if (changed.length) applyChangedRows(changed)
+              if (changed.length) queueRemoteChanges(changed)
               const realCount = rowsRef.current.filter(row => !row._blank).length
               // 上万行的表连续整表拉取会把页面卡死，这里限制最短 5 秒一次
               const needFull = !changed.length || data?.changesTruncated || Number(data?.rowCount) !== realCount
@@ -852,7 +873,7 @@ export function SheetTable({
         // 只在拼音组合时暂停，避免打断输入；正在编辑的那一行由 applyChangedRows 单独跳过
         if (composingRef.current) return
         const changed = Array.isArray(payload?.changes) ? payload.changes : []
-        if (changed.length) applyChangedRows(changed)
+        if (changed.length) queueRemoteChanges(changed)
         const realCount = rowsRef.current.filter(row => !row._blank).length
         const serverCount = Number(payload?.rowCount)
         // 服务器行数变少说明有人撤销/删除了行，本机的旧行必须立刻丢掉
@@ -2064,6 +2085,8 @@ export function SheetTable({
     window.setTimeout(() => { if (commitGuardRef.current === cellSig) commitGuardRef.current = '' }, 600)
     const cell = editingCell
     setEditingCell(null)
+    // 编辑结束后把编辑期间缓存的远端改动补上
+    window.setTimeout(flushPendingRemote, 60)
     const row = rowsRef.current.find(r => r.id === cell.rowId)
     if (row) {
       const raw = row.data[cell.colKey] ?? ''
