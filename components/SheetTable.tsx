@@ -414,6 +414,12 @@ export function SheetTable({
   // 桌面端“输入代理”输入框：选中单元格时始终聚焦一个真实输入框，拼音从第一个字母起就在输入框里原生组合，
   // 组合结束后再把整段文字交给编辑框，彻底避免首个字母被当成普通按键提前拦截而丢失
   const captureRef = useRef<HTMLInputElement | null>(null)
+  // 最近一次真实按键时间（过滤外部软件直接注入的文字）与播种去重时间
+  const captureKeyAtRef = useRef(0)
+  const captureSeedAtRef = useRef(0)
+  // 空白行建行期间用户继续输入的文字
+  const blankPendingTextRef = useRef('')
+  const blankEditBusyRef = useRef(false)
   const [captureEnabled, setCaptureEnabled] = useState(false)
   // SSE 回调里要用到“我是谁”，用 ref 保存最新值
   const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
@@ -758,8 +764,11 @@ export function SheetTable({
       if (editingCellRef.current?.rowId === item.id) return
       touched = true
       const existing = byId.get(item.id)
-      // 版本号只增不减：收到比自己还旧的版本直接忽略，避免把刚编辑好的内容又覆盖回旧值（闪一下消失）
-      if (existing && existing.version >= item.version) return
+      // 本地版本更新时忽略（避免旧数据把刚编辑的内容盖回去）；版本相同但内容确实变了（批量保存/填色）则要更新
+      if (existing) {
+        if (existing.version > item.version) return
+        if (existing.version === item.version && JSON.stringify(existing.data) === JSON.stringify(item.data)) return
+      }
       if (!existing || existing.rowIndex !== item.rowIndex) orderChanged = true
       // 本地刚粘贴/新建的临时行（负数 id）已经把内容显示在同一个行位置，
       // 这里直接用服务端的真实行替换掉它，否则同一行会短暂显示两次（看着像重复粘贴再闪掉）
@@ -2595,19 +2604,60 @@ export function SheetTable({
     }
   }
 
-  // 输入代理：选中单元格后键盘输入先落在真实输入框里，拼音从第一个字母开始就能原生组合，
-  // 组合结束后再把整段文字交给单元格编辑框，避免首字母被当普通按键提前拦截而丢失
-  function seedFromCapture(el: HTMLInputElement) {
+  // 输入代理：只有“用户真的按了键”才算输入；其他软件热键直接注入的文字一律丢弃，
+  // 避免莫名其妙往其它单元格里填内容
+  function seedFromCapture(el: HTMLInputElement, rowId: number, colKey: string) {
     const text = el.value
     if (!text) return
+    // 800ms 内没有任何按键事件 → 是外部软件/热键工具直接塞进来的文字，丢弃
+    if (Date.now() - captureKeyAtRef.current > 800) { el.value = ''; return }
+    // 同一次按键会被 change/compositionend 触发两次，250ms 内只处理一次
+    if (Date.now() - captureSeedAtRef.current < 250) { el.value = ''; return }
+    captureSeedAtRef.current = Date.now()
     el.value = ''
-    const row = allRows.find(item => item.id === selectedRowRef.current)
-    const colKey = selectedColRef.current
+    // 目标单元格用渲染时的 rowId/colKey，绝不用“当前选区”，避免内容写到别的格子
+    const row = allRows.find(item => item.id === rowId)
     if (!row || !colKey || readOnly) return
+    if (row._blank) {
+      // 空白行：先把行真正建出来再编辑，避免临时行位置变动导致内容“跳”到下一行
+      blankPendingTextRef.current = (blankEditBusyRef.current ? blankPendingTextRef.current : '') + text
+      if (!blankEditBusyRef.current) void createRowAndEdit(row, colKey)
+      return
+    }
     startCellEdit(row, colKey, text)
   }
 
+  // 把空白行建成真实行后再进入编辑（之后的输入、回车都写在这一行上）
+  async function createRowAndEdit(blank: Row, colKey: string) {
+    blankEditBusyRef.current = true
+    const first = blankPendingTextRef.current
+    try {
+      const data = { ...blank.data }
+      if (first) data[colKey] = first
+      const res = await fetch('/api/rows', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheetId, data }),
+      })
+      const json = await res.json().catch(() => null)
+      const created = json?.row as Row | undefined
+      if (!created) return
+      const nextRows = [...rowsRef.current, created].sort((a, b) => a.rowIndex - b.rowIndex)
+      updateRows(nextRows)
+      setPinnedIds(prev => new Set(prev).add(created.id))
+      // 建行期间用户继续打的字也一起带上
+      const finalText = blankPendingTextRef.current || first
+      blankPendingTextRef.current = ''
+      editingCellRef.current = { rowId: created.id, colKey }
+      setEditingCell({ rowId: created.id, colKey })
+      setEditValue(finalText)
+    } finally {
+      blankEditBusyRef.current = false
+    }
+  }
+
   function handleCaptureKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    captureKeyAtRef.current = Date.now()
     const native: any = e.nativeEvent
     // 拼音组合过程中的按键一律交还输入法，绝不拦截，否则首个字母就会丢
     if (native.isComposing || composingRef.current || e.key === 'Process' || native.keyCode === 229) return
@@ -3577,19 +3627,22 @@ export function SheetTable({
                                 // 直接读本次粘贴事件里的最新剪贴板，并阻止冒泡到全局监听，避免重复粘贴
                                 e.stopPropagation()
                                 e.preventDefault()
+                                // 800ms 内没有真实按键 → 不是用户按 Ctrl+V，多半是外部软件热键把文字塞进来，忽略
+                                if (Date.now() - captureKeyAtRef.current > 800) return
                                 const text = e.clipboardData.getData('text/plain')
                                 if (text) void pasteAtSelection(text)
                               }}
-                              onCompositionStart={() => { composingRef.current = true; composingAtRef.current = Date.now() }}
+                              onCompositionStart={() => { composingRef.current = true; composingAtRef.current = Date.now(); captureKeyAtRef.current = Date.now() }}
                               onCompositionEnd={e => {
                                 composingRef.current = false
                                 const el = e.currentTarget
+                                captureKeyAtRef.current = Date.now()
                                 // change 事件紧随其后，这里等一拍兜底，输入法不触发 change 时也不会丢字
-                                window.setTimeout(() => { if (el.value) seedFromCapture(el) }, 0)
+                                window.setTimeout(() => { if (el.value) seedFromCapture(el, r.id, c.key) }, 0)
                               }}
                               onChange={e => {
                                 if (composingRef.current || (e.nativeEvent as any).isComposing) return
-                                seedFromCapture(e.currentTarget)
+                                seedFromCapture(e.currentTarget, r.id, c.key)
                               }}
                             />
                           )}

@@ -35,9 +35,10 @@ export async function POST(req: NextRequest) {
   const queue: Array<() => Promise<void>> = rows.map((r, index) => {
     if (r && Number.isFinite(Number(r.id)) && Number(r.id) > 0) {
       return async () => {
+        // 必须递增版本号：其他端靠版本号判断是否需要更新，不递增会导致“填色/批量粘贴不同步”
         await prisma.excelRow.updateMany({
           where: { id: Number(r.id), sheetId: sheetId! },
-          data: { data: r.data, updatedAt: new Date() },
+          data: { data: r.data, version: { increment: 1 }, updatedAt: new Date() },
         })
         savedRows[index] = null
       }
