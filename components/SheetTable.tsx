@@ -22,6 +22,8 @@ type FilterState = {
 type RangeSel = { rowA: number; rowB: number; colA: number; colB: number }
 
 const ROW_H = 34
+// “别人正在输入”的蓝字草稿总开关（见 pushDraft 的说明）
+const DRAFTS_ENABLED = false
 const BLANK_COUNT = 20
 // 正在录入的空白行先以“临时行”进入列表：id 固定不变，输入过程中行不会重建，
 // 也不会因为行号变化把内容写到别的行；提交后再用真实行替换它
@@ -2398,6 +2400,10 @@ export function SheetTable({
 
   // 正在编辑的内容实时推给别人（管理员也能看到用户当前输入到哪），节流 100ms
   function pushDraft(rowId: number, colKey: string, value: string, immediate = false) {
+    // “别人正在输入”的蓝字草稿暂时关闭：它每 100ms 发一次请求、回来还会触发整表重渲染，
+    // 在你打字时表现为格子里的字闪一下、变成蓝色又变回黑色，还会拖慢本来就很慢的服务器。
+    // 输入稳定性优先，需要时再用更轻的方式重做
+    if (!DRAFTS_ENABLED) return
     const send = () => {
       void fetch(`/api/sheets/${sheetId}/drafts`, {
         method: 'POST',
@@ -4000,7 +4006,7 @@ export function SheetTable({
                             {/* 文字与输入框共用同一个单元格：编辑时文字隐身、由同一个输入框显示内容，
                                 进入编辑不重建 DOM，输入时不会闪；非编辑时输入框透明，作为输入代理 */}
                             <span className={`block w-full truncate ${isEditing ? 'invisible' : ''}`} data-row-id={r.id} data-col-key={c.key}>
-                              {!isEditing && remoteDrafts[draftKeyOf(r, c.key)] && remoteDrafts[draftKeyOf(r, c.key)] !== String(val ?? '')
+                              {DRAFTS_ENABLED && !isEditing && remoteDrafts[draftKeyOf(r, c.key)] && remoteDrafts[draftKeyOf(r, c.key)] !== String(val ?? '')
                                 ? <span className="text-blue-600 opacity-80">{remoteDrafts[draftKeyOf(r, c.key)]}</span>
                                 : displayValue(c.key, val)}
                             </span>
