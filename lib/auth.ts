@@ -27,8 +27,17 @@ export async function getSession(): Promise<SessionUser | null> {
   if (!token) return null
   try {
     const { payload } = await jwtVerify(token, secret)
+    const id = Number(payload.id)
+    if (!Number.isInteger(id) || id <= 0) return null
+    // 角色、用户名一律以数据库为准：管理员/超级管理员设置或取消管理员后立即生效，不需要退出重新登录
+    try {
+      const user = await prisma.user.findUnique({ where: { id }, select: { username: true, role: true, active: true } })
+      if (user && user.active) return { id, username: user.username, role: user.role }
+      if (user && !user.active) return null
+    } catch {}
+    // 数据库偶发超时时退回令牌里的信息，避免网络抖动把所有人踢下线
     return {
-      id: payload.id as number,
+      id,
       username: payload.username as string,
       role: payload.role as string,
     }

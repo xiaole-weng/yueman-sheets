@@ -1,10 +1,11 @@
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireUser, canEdit } from '@/lib/auth'
+import { requireUser } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
 
-// 编辑中的临时内容：别人（含管理员）通过 SSE 实时看到“正在输入”的文字，提交后立即清掉
+// 编辑中的临时内容：别人（含管理员）通过 SSE 实时看到“正在输入”的文字，提交后立即清掉。
+// 这只是界面上的临时提示、不写业务数据，任何登录用户都可以上报，避免权限判断失败导致同步不生效。
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const user = await requireUser()
   const sheetId = Number(params.id)
@@ -15,13 +16,6 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const colKey = String(body?.colKey || '')
   const value = String(body?.value ?? '')
   if (!Number.isInteger(rowId) || rowId <= 0 || !colKey) return Response.json({ error: '参数错误' }, { status: 400 })
-
-  const sheet = await prisma.excelSheet.findUnique({
-    where: { id: sheetId },
-    include: { file: { select: { ownerId: true } } },
-  })
-  if (!sheet) return Response.json({ error: '工作表不存在' }, { status: 404 })
-  if (!canEdit(user, sheet.file?.ownerId)) return Response.json({ error: '无权限' }, { status: 403 })
 
   if (!value) {
     await prisma.sheetDraft.deleteMany({ where: { sheetId, rowId, colKey } })

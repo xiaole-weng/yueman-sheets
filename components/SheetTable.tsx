@@ -1,5 +1,5 @@
 'use client'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean; _temp?: boolean }
@@ -425,6 +425,8 @@ export function SheetTable({
   const captureKeyAtRef = useRef(0)
   // 最近一次已经推给别人的“编辑中”内容，避免重复推送
   const lastSentDraftRef = useRef('')
+  // 空白行进入编辑时输入框重建，首个字符需要等渲染完再补进去
+  const pendingInputRef = useRef<{ rowId: number; colKey: string; value: string } | null>(null)
   // 单元格输入框统一使用同一个 DOM 节点（非编辑时透明做输入代理，编辑时直接显示），
   // 进入编辑不会重建输入框，也就不会闪烁；聚焦时禁止浏览器自动滚动，避免视图跳动
   const cellInputRef = useCallback((el: HTMLInputElement | null) => {
@@ -1207,7 +1209,15 @@ export function SheetTable({
         data = await res.json().catch(() => ({}))
       }
       if (!res.ok) throw new Error(data?.error || '保存失败')
-      if (data.row) updateRows(rowsRef.current.map(r => r.id === data.row.id ? { ...r, data: data.row.data, version: data.row.version } : r))
+      if (data.row) {
+        // 内容没变时只更新版本号，不再触发整表重渲染（少一次渲染就不会闪）
+        const target = rowsRef.current.find(r => r.id === data.row.id)
+        if (target && JSON.stringify(target.data) === JSON.stringify(data.row.data)) {
+          target.version = data.row.version
+        } else {
+          updateRows(rowsRef.current.map(r => r.id === data.row.id ? { ...r, data: data.row.data, version: data.row.version } : r))
+        }
+      }
     } catch (e: any) {
       alert(e?.message || '保存失败，请重试')
     } finally {
@@ -1396,13 +1406,15 @@ export function SheetTable({
     cm: condMode,
   }), [query, filters, filterQuery, colorBg, colorFont, colorCol, condText, condMode])
 
-  // 筛选条件一变（顶部查找、按列按内容筛选、颜色/条件筛选）就把视图回到结果顶部：
-  // 结果变少后旧的滚动位置会被压到列表末尾，看起来就像“跳到了搜索结果的最后一行”
+  // 筛选条件一变（顶部查找、按列按内容筛选、颜色/条件筛选）就把视图滚到最后一行结果
   const lastFilterSigRef = useRef(filterSig)
   useEffect(() => {
     if (lastFilterSigRef.current === filterSig) return
     lastFilterSigRef.current = filterSig
-    resetViewScroll()
+    const hasFilter = Boolean(query.trim()) || Object.keys(filters).length > 0 || Object.keys(filterQuery).length > 0
+      || colorBg.size > 0 || colorFont.size > 0 || Boolean(condText.trim())
+    if (hasFilter) scrollViewToLast()
+    else scrollViewToTop()
   }, [filterSig])
 
   const displayed = useMemo(() => {
@@ -2183,21 +2195,32 @@ export function SheetTable({
     })
   }
 
-  // 筛选条件一变就把视图回到结果顶部：结果变少后旧的滚动位置会被压到列表末尾，
-  // 看起来就像“跳到了搜索结果的最后一行”（在输入事件里立刻复位，不会先闪一下末尾再回顶）
-  function resetViewScroll() {
+  // 查找/筛选后把视图直接滚到最后一行（也就是最后一条结果），和用户预期一致
+  function scrollViewToLast() {
+    const toLast = () => {
+      const el = boxRef.current
+      if (!el) return
+      const max = Math.max(0, el.scrollHeight - el.clientHeight)
+      el.scrollTop = max
+      setScrollTop(max)
+    }
+    toLast()
+    requestAnimationFrame(toLast)
+    // 结果行数变化后浏览器可能又把位置调整一次，这里补两次，确保停在最后一行
+    window.setTimeout(toLast, 90)
+    window.setTimeout(toLast, 300)
+  }
+
+  function scrollViewToTop() {
     setScrollTop(0)
     const toTop = () => { if (boxRef.current) boxRef.current.scrollTop = 0 }
     toTop()
     requestAnimationFrame(toTop)
-    // 行数变化后浏览器/焦点可能又把视图拉回底部，这里补两次，确保停在第一条结果上
-    window.setTimeout(toTop, 90)
-    window.setTimeout(toTop, 260)
   }
 
   function handleQueryChange(value: string) {
     setQuery(value)
-    resetViewScroll()
+    scrollViewToLast()
     if (!value.trim()) return
     // 全局查找针对全部数据，输入时自动取消可能遮挡结果的筛选
     setFilters({})
@@ -2213,7 +2236,7 @@ export function SheetTable({
   }
 
   function clearAllFilters() {
-    resetViewScroll()
+    scrollViewToTop()
     setFilters({})
     setFilterQuery({})
     setColorBg(new Set())
@@ -2231,8 +2254,9 @@ export function SheetTable({
   function focusCellSurface() {
     window.setTimeout(() => {
       const capture = captureRef.current
-      if (capture) capture.focus()
-      else rootRef.current?.focus()
+      // 禁止浏览器为了让焦点元素可见而自动滚动，否则提交后视图会跳、看着像闪一下
+      if (capture) capture.focus({ preventScroll: true })
+      else rootRef.current?.focus({ preventScroll: true })
     }, 0)
   }
 
@@ -2285,6 +2309,28 @@ export function SheetTable({
     return () => clearInterval(timer)
   }, [editingCell, sheetId])
 
+  // 空白行变成临时行后输入框是新节点：渲染完把刚输入的字补回去，避免“首字被吃掉”
+  useEffect(() => {
+    const pending = pendingInputRef.current
+    if (!pending) return
+    pendingInputRef.current = null
+    const el = rootRef.current?.querySelector(
+      `input[data-row-id="${pending.rowId}"][data-col-key="${pending.colKey}"]`,
+    ) as HTMLInputElement | null
+    if (!el) return
+    if (el.value !== pending.value) el.value = pending.value
+    el.focus({ preventScroll: true })
+    try { el.setSelectionRange(el.value.length, el.value.length) } catch {}
+  }, [editingCell])
+
+  // 编辑结束后清空输入框：放在 layout effect 里，此时输入框已经透明，清空不会再闪一下；
+  // 下一次直接输入时不会把上一次的内容接在后面
+  useLayoutEffect(() => {
+    if (editingCell) return
+    const el = captureRef.current
+    if (el && el.value) el.value = ''
+  }, [editingCell])
+
   // 提交/取消编辑后清掉这条草稿，别人就不会一直看到“编辑中”的旧文字
   function clearDraft(rowId: number, colKey: string) {
     if (draftTimerRef.current) { clearTimeout(draftTimerRef.current); draftTimerRef.current = null }
@@ -2331,6 +2377,10 @@ export function SheetTable({
       const want = initial ?? String(target.data[colKey] ?? '')
       if (inputEl.value !== want) inputEl.value = want
       if (document.activeElement !== inputEl) inputEl.focus({ preventScroll: true })
+    } else {
+      // 空白行刚变成临时行，输入框还没渲染出来：记下内容，等渲染完再补进新输入框，
+      // 否则刚敲的第一个字符会丢
+      pendingInputRef.current = { rowId: target.id, colKey, value: initial ?? String(target.data[colKey] ?? '') }
     }
   }
 
@@ -2355,8 +2405,8 @@ export function SheetTable({
       `input[data-row-id="${editingCell.rowId}"][data-col-key="${editingCell.colKey}"]`,
     ) as HTMLInputElement | null
     const finalValue = inputEl ? inputEl.value : editValue
-    // 输入框保持同一个节点，提交后要立刻清空，否则下一次输入会把旧内容接在后面
-    if (inputEl) inputEl.value = ''
+    // 注意：这里不能立刻清空输入框，否则会出现“先变空再显示”的一帧闪烁，
+    // 统一在编辑器关闭后的 layout effect 里清（那时输入框已经透明，看不见）
     lastSentDraftRef.current = ''
     // 回车后紧接着的 blur 会再次触发提交，这里加锁避免同一单元格重复保存（空格行会重复建行）
     const cellSig = `${editingCell.rowId}:${editingCell.colKey}:${finalValue}`
@@ -2822,7 +2872,6 @@ export function SheetTable({
       clearDraft(row.id, colKey)
       editingCellRef.current = null
       setEditingCell(null)
-      e.currentTarget.value = ''
       dropTempRow(row.id)
       focusCellSurface()
     }
@@ -3411,8 +3460,8 @@ export function SheetTable({
                                   onChange={e => {
                                     const value = e.target.value
                                     setSearchFilter(value)
-                                    // 输入名字筛选后结果变少，视图回到第一条结果，不跳到列表最后一行
-                                    resetViewScroll()
+                                    // 输入名字筛选后视图直接滚到最后一行结果
+                                    scrollViewToLast()
                                     const isNameCol = /名字|姓名|名称/.test(c.label)
                                     // 名字列按内容筛选时自动清除其他筛选；其他列保留已有条件，便于多条件组合
                                     if (isNameCol) {

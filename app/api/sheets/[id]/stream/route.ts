@@ -6,8 +6,9 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 const STALE_MS = 45_000
-// 推送间隔：对方改一格约 0.12 秒即可看到（原 0.4 秒太慢）
-const TICK_MS = 120
+// 推送间隔。每个查询都走索引，并且同一个连接串行执行；过低会把数据库连接池打爆，
+// 导致保存/编辑同步全部超时（线上已出现过）。
+const TICK_MS = 350
 
 // SSE 推送：数据、在线状态、共享筛选一旦变化立即推给浏览器，替代 2 秒轮询
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
@@ -24,116 +25,135 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const stream = new ReadableStream({
     start(controller) {
+      const stopTimers = () => {
+        if (tickTimer) clearInterval(tickTimer)
+        if (beatTimer) clearInterval(beatTimer)
+        tickTimer = null
+        beatTimer = null
+      }
+
       const send = (event: string, data: any) => {
         if (closed) return
         try {
           controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
-        } catch {}
+        } catch {
+          // 连接已经断开（浏览器崩溃/切网/关标签页）：立刻停止这个连接的所有轮询，
+          // 否则僵尸连接会一直查数据库，最后把连接池和数据库拖死
+          closed = true
+          stopTimers()
+        }
       }
 
-      let lastVersion = ''
+      let lastRowChangeAt = 0
       let lastViewAt = 0
-      let lastDraftVersion = ''
+      let lastDraftSig = ''
+      let rowCount = -1
       let ticks = 0
+      let busy = false
 
       const tick = async () => {
-        if (closed) return
+        if (closed || busy) return
+        busy = true
         ticks += 1
-        // 在线状态
         try {
-          if (ticks === 1 || ticks % 40 === 0) {
-            const now = new Date()
-            await prisma.sheetPresence.upsert({
-              where: { sheetId_userId: { sheetId, userId: user.id } },
-              update: { username: user.username, role: user.role, lastSeen: now },
-              create: { sheetId, userId: user.id, username: user.username, role: user.role },
-            })
-            await prisma.sheetPresence.deleteMany({ where: { sheetId, lastSeen: { lt: new Date(now.getTime() - STALE_MS) } } })
-            const viewers = await prisma.sheetPresence.findMany({
-              where: { sheetId, lastSeen: { gte: new Date(now.getTime() - STALE_MS) } },
-              select: { userId: true, username: true, role: true },
-              orderBy: { lastSeen: 'desc' },
-            })
-            send('presence', {
-              viewers,
-              me: { id: user.id, username: user.username, role: user.role },
-            })
+          // 首次推送：让客户端完整拉一次数据（断线重连也会走这里）
+          if (ticks === 1) {
+            lastRowChangeAt = 0
+            send('rows', { initial: true, changes: [], changesTruncated: false })
           }
-        } catch {}
 
-        // 数据版本：用行数 + 版本号总和 + 最新更新时间一起判断，任何一次保存都一定会被发现
-        try {
-          const agg = await prisma.excelRow.aggregate({
-            where: { sheetId },
-            _max: { updatedAt: true },
-            _sum: { version: true },
-            _count: { _all: true },
-          })
-          const sum = Number(agg._sum.version || 0)
-          const version = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}|${sum}`
-          if (version !== lastVersion) {
-            const initial = lastVersion === ''
-            let changes: any[] = []
-            if (!initial) {
-              // 用“最近 5 秒”的时间窗取变更：不依赖服务器游标，机器间时钟有偏差也不会漏推送；
-              // 同一行会被重复带上，前端按版本号自动忽略，不会闪烁
-              changes = await prisma.excelRow.findMany({
-                where: { sheetId, updatedAt: { gte: new Date(Date.now() - 5000) } },
+          // 在线状态：每 10 秒左右更新一次即可，不用每个 tick 都查
+          if (ticks === 1 || ticks % 30 === 0) {
+            try {
+              const now = new Date()
+              await prisma.sheetPresence.upsert({
+                where: { sheetId_userId: { sheetId, userId: user.id } },
+                update: { username: user.username, role: user.role, lastSeen: now },
+                create: { sheetId, userId: user.id, username: user.username, role: user.role },
+              })
+              await prisma.sheetPresence.deleteMany({ where: { sheetId, lastSeen: { lt: new Date(now.getTime() - STALE_MS) } } })
+              const viewers = await prisma.sheetPresence.findMany({
+                where: { sheetId, lastSeen: { gte: new Date(now.getTime() - STALE_MS) } },
+                select: { userId: true, username: true, role: true },
+                orderBy: { lastSeen: 'desc' },
+              })
+              send('presence', { viewers, me: { id: user.id, username: user.username, role: user.role } })
+            } catch {}
+          }
+
+          // 数据变更：只按 (sheetId, updatedAt) 索引取最新一行的时间，只有真的有人改过才去取内容，
+          // 不再每个 tick 做全表聚合，避免把连接池占满
+          try {
+            const newest = await prisma.excelRow.findFirst({
+              where: { sheetId },
+              orderBy: { updatedAt: 'desc' },
+              select: { updatedAt: true },
+            })
+            const newestAt = newest?.updatedAt ? newest.updatedAt.getTime() : 0
+            if (ticks === 1) {
+              // 首次连上：只记下时间点，数据由 initial 事件触发客户端全量拉取
+              lastRowChangeAt = newestAt
+            } else if (newestAt > lastRowChangeAt) {
+              lastRowChangeAt = newestAt
+              const changes = await prisma.excelRow.findMany({
+                where: { sheetId, updatedAt: { gte: new Date(newestAt - 3000) } },
                 select: { id: true, rowIndex: true, data: true, version: true },
                 orderBy: { rowIndex: 'asc' },
                 take: 3000,
               })
+              send('rows', {
+                initial: false,
+                changes,
+                changesTruncated: changes.length >= 3000,
+              })
             }
-            lastVersion = version
-            send('rows', {
-              initial,
-              dataVersion: version,
-              rowCount: agg._count._all,
-              changes,
-              changesTruncated: changes.length >= 3000,
-            })
-          }
-        } catch {}
-
-        // 共享筛选（失败不影响上面已经推送的数据）
-        try {
-          const viewState = await prisma.sheetViewState.findUnique({ where: { sheetId } })
-          if (viewState && viewState.updatedAt.getTime() !== lastViewAt) {
-            lastViewAt = viewState.updatedAt.getTime()
-            send('view', {
-              payload: viewState.payload,
-              updatedBy: viewState.updatedBy,
-              updatedAt: lastViewAt,
-            })
-          }
-        } catch {}
-
-        // 正在编辑的单元格内容：有人边打字边同步，别人（含管理员）就能实时看到。
-        // 单独 try，任何异常都不会影响上面的数据推送。
-        try {
-          const draftAgg = await prisma.sheetDraft.aggregate({
-            where: { sheetId },
-            _max: { updatedAt: true },
-            _count: { _all: true },
-          })
-          const draftVersion = `${draftAgg._max.updatedAt ? draftAgg._max.updatedAt.getTime() : 0}|${draftAgg._count._all}`
-          if (draftVersion !== lastDraftVersion) {
-            lastDraftVersion = draftVersion
-            const drafts = await prisma.sheetDraft.findMany({
-              where: { sheetId },
-              select: { rowId: true, colKey: true, value: true, updatedBy: true },
-            })
-            send('drafts', { drafts })
-          }
-        } catch {}
-
-        // 定期清理超时的“编辑中”文字（关页面/断线的人不会回调清理）
-        if (ticks % 40 === 0) {
-          try {
-            await prisma.sheetDraft.deleteMany({
-              where: { sheetId, updatedAt: { lt: new Date(Date.now() - 60_000) } },
-            })
           } catch {}
+
+          // 行数：降低频率，用于发现别人删除/撤销了行
+          if (ticks % 8 === 0) {
+            try {
+              const count = await prisma.excelRow.count({ where: { sheetId } })
+              if (count !== rowCount) {
+                rowCount = count
+                send('rows', { initial: false, changes: [], rowCount: count })
+              }
+            } catch {}
+          }
+
+          // 共享筛选
+          if (ticks % 3 === 0) {
+            try {
+              const viewState = await prisma.sheetViewState.findUnique({ where: { sheetId } })
+              if (viewState && viewState.updatedAt.getTime() !== lastViewAt) {
+                lastViewAt = viewState.updatedAt.getTime()
+                send('view', { payload: viewState.payload, updatedBy: viewState.updatedBy, updatedAt: lastViewAt })
+              }
+            } catch {}
+          }
+
+          // 正在编辑的单元格内容：有人边打字边同步，别人（含管理员）就能实时看到
+          if (ticks % 3 === 0) {
+            try {
+              const drafts = await prisma.sheetDraft.findMany({
+                where: { sheetId },
+                select: { rowId: true, colKey: true, value: true, updatedBy: true },
+              })
+              const sig = JSON.stringify(drafts)
+              if (sig !== lastDraftSig) {
+                lastDraftSig = sig
+                send('drafts', { drafts })
+              }
+            } catch {}
+          }
+
+          // 定期清理超时的“编辑中”文字（关页面/断线的人不会回调清理）
+          if (ticks % 30 === 0) {
+            try {
+              await prisma.sheetDraft.deleteMany({ where: { sheetId, updatedAt: { lt: new Date(Date.now() - 60_000) } } })
+            } catch {}
+          }
+        } finally {
+          busy = false
         }
       }
 
