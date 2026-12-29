@@ -976,7 +976,9 @@ export function SheetTable({
         const myId = meRef.current?.id
         const next: Record<string, string> = {}
         list.forEach((item: any) => {
-          if (myId != null && Number(item?.updatedBy) === myId) return
+          // 不再按“是不是自己”过滤：同一个账号在两台电脑/两个窗口同时使用时也要能互相看到。
+          // 自己正在编辑的那一格本来就不会显示草稿文字，提交时也会本地清掉。
+          void myId
           const text = String(item?.value ?? '')
           if (text) next[`${item.rowId}:${item.colKey}`] = text
         })
@@ -1187,6 +1189,10 @@ export function SheetTable({
       }
 
       const undoItem = pushUndoSnapshot(prevSnapshot)
+      // 本地先把版本号 +1：提交后到服务端返回前（几百毫秒），实时同步可能推来这一行的“旧快照”，
+      // 版本号还是旧值，会被当成“同版本不同内容”直接覆盖，表现为闪一下、刚输入的内容丢失。
+      // 本地版本领先旧快照后，这类过期数据会被 applyChangedRows 忽略。
+      next.version = (row.version ?? 1) + 1
       const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
       updateRows(nextRows)
       // 改完的内容在当前筛选下即使不再匹配也先保留显示，避免“刚改完的行直接消失、要清筛选才找得到”
@@ -2206,14 +2212,14 @@ export function SheetTable({
     })
   }
 
-  // 查找/筛选后把视图滚到“最后一行有内容的行”（不是滚到最底下的空白行）
+  // 查找/筛选后把视图滚到“最后一行有内容的行”，并在下方留出 3 行空白行
   function scrollViewToLast() {
     const toLast = () => {
       const el = boxRef.current
       if (!el) return
       const max = Math.max(0, el.scrollHeight - el.clientHeight)
-      // 表头高 40，内容行数 × 行高 = 内容底部位置；让内容底部对齐可视区底部
-      const contentBottom = 40 + displayedCountRef.current * ROW_H
+      // 表头高 40；内容行数 × 行高 = 内容底部；再往下留 3 行空白行
+      const contentBottom = 40 + (displayedCountRef.current + 3) * ROW_H
       const target = Math.max(0, Math.min(max, contentBottom - el.clientHeight))
       el.scrollTop = target
       setScrollTop(target)
@@ -2449,6 +2455,19 @@ export function SheetTable({
     setEditingCell(null)
     // 内容已经提交，清掉“编辑中”的草稿，避免别人还看到旧文字
     clearDraft(cell.rowId, cell.colKey)
+    {
+      // 本机也立刻把这一格的草稿文字去掉，否则自己会看到已提交的格子闪一下蓝字
+      const draftRow = rowsRef.current.find(r => r.id === cell.rowId)
+      if (draftRow) {
+        const dkey = `${draftRowId(draftRow)}:${cell.colKey}`
+        setRemoteDrafts(prev => {
+          if (!(dkey in prev)) return prev
+          const copy = { ...prev }
+          delete copy[dkey]
+          return copy
+        })
+      }
+    }
     // 编辑结束后把编辑期间缓存的远端改动补上
     window.setTimeout(flushPendingRemote, 60)
     const row = rowsRef.current.find(r => r.id === cell.rowId)
@@ -3837,7 +3856,7 @@ export function SheetTable({
                                 进入编辑不重建 DOM，输入时不会闪；非编辑时输入框透明，作为输入代理 */}
                             <span className={`block w-full truncate ${isEditing ? 'invisible' : ''}`} data-row-id={r.id} data-col-key={c.key}>
                               {!isEditing && remoteDrafts[draftKeyOf(r, c.key)] && remoteDrafts[draftKeyOf(r, c.key)] !== String(val ?? '')
-                                ? <span className="text-blue-600/80">{remoteDrafts[draftKeyOf(r, c.key)]}</span>
+                                ? <span className="text-blue-600 opacity-80">{remoteDrafts[draftKeyOf(r, c.key)]}</span>
                                 : displayValue(c.key, val)}
                             </span>
                             {(isEditing || (captureEnabled && isCellSel && !readOnly)) && (
