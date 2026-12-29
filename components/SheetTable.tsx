@@ -2552,7 +2552,13 @@ export function SheetTable({
     // 快速点击切换单元格时，输入框可能还是上一格的节点（值已经被清空），
     // 只读输入框会把内容当空值提交，表现就是“闪一下、内容消失”，所以这里必须有兜底
     const domValue = inputEl ? inputEl.value : ''
-    const finalValue = domValue !== '' ? domValue : (editValueRef.current || editValue)
+    const cached = editValueRef.current || ''
+    // 手速快时，点进下一格的那一瞬间按键可能还落在“上一格的输入框”里，
+    // 于是编辑框里的内容会落后于真实输入（少最后几个字），提交就丢内容。
+    // 谁更长就以谁为准：删除字符时两者是同步的，不会误判。
+    const finalValue = cached.length > domValue.length
+      ? cached
+      : (domValue !== '' ? domValue : (cached || editValue))
     // 注意：这里不能立刻清空输入框，否则会出现“先变空再显示”的一帧闪烁，
     // 统一在编辑器关闭后的 layout effect 里清（那时输入框已经透明，看不见）
     lastSentDraftRef.current = ''
