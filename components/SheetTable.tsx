@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean; _temp?: boolean; _renderKey?: number }
@@ -418,19 +418,22 @@ export function SheetTable({
   const lastLoadAtRef = useRef(0)
   // 拼音输入法组合中：此时不能改写受控值，否则首个字母会被吞掉
   const composingRef = useRef(false)
-  // 全表唯一的单元格输入框：选中哪一格就绝对定位到哪一格，编辑时直接显示、非编辑时透明做输入代理。
-  // 整个表格从头到尾只有这一个 DOM 节点、焦点也一直留在它上面，
-  // 快速连续输入/切换单元格时不会出现“旧输入框卸载、按键落到空处”，
-  // 也就不会丢字、不会闪一下。
-  const editorRef = useRef<HTMLInputElement | null>(null)
-  // 输入框定位的坐标基准（随滚动内容一起移动）
-  const contentRef = useRef<HTMLDivElement | null>(null)
-  // 触屏设备：选中单元格时不自动聚焦输入框（避免弹出软键盘）
-  const coarsePointerRef = useRef(false)
+  // 桌面端“输入代理”输入框：选中单元格时始终聚焦一个真实输入框，拼音从第一个字母起就在输入框里原生组合，
+  // 组合结束后再把整段文字交给编辑框，彻底避免首个字母被当成普通按键提前拦截而丢失
+  const captureRef = useRef<HTMLInputElement | null>(null)
   // 最近一次真实按键时间（用于过滤外部软件直接注入的文字）
   const captureKeyAtRef = useRef(0)
   // 最近一次已经推给别人的“编辑中”内容，避免重复推送
   const lastSentDraftRef = useRef('')
+  // 空白行进入编辑时输入框重建，首个字符需要等渲染完再补进去
+  const pendingInputRef = useRef<{ rowId: number; colKey: string; value: string } | null>(null)
+  // 单元格输入框统一使用同一个 DOM 节点（非编辑时透明做输入代理，编辑时直接显示），
+  // 进入编辑不会重建输入框，也就不会闪烁；聚焦时禁止浏览器自动滚动，避免视图跳动
+  const cellInputRef = useCallback((el: HTMLInputElement | null) => {
+    captureRef.current = el
+    if (el && document.activeElement !== el) el.focus({ preventScroll: true })
+  }, [])
+  const [captureEnabled, setCaptureEnabled] = useState(false)
   // SSE 回调里要用到“我是谁”，用 ref 保存最新值
   const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
   // 编辑中内容的推送节流
@@ -469,11 +472,8 @@ export function SheetTable({
   const undoStackRef = useRef<UndoItem[]>(undoCache.get(sheetId) || [])
   const redoStackRef = useRef<UndoItem[]>(redoCache.get(sheetId) || [])
   const rowsRef = useRef<Row[]>([])
-  // 本机已改、服务端还没确认的格子：行号 → (列 → 值)。
-  // 实时同步推来整行数据时用它兜底，避免把刚输入、还在保存中的格子覆盖掉
-  const pendingCellsRef = useRef(new Map<number, Map<string, any>>())
   // 本机最近编辑过这一行的时间：网络/数据库慢时，远端回传的整行快照常常是“改之前”的版本，
-  // 直接应用会把刚录进去的内容盖掉（闪一下 / 慢慢消失），所以这段时间内一律不采用远端整行快照
+  // 直接应用会把刚录进去的内容盖掉（闪一下 / 慢慢消失），所以这段时间内不采用远端整行快照
   const localEditAtRef = useRef(new Map<number, number>())
   const copiedRef = useRef<{ rows: string[][]; styles: Array<Array<Record<string, any>>>; startRow: number; startCol: number } | null>(null)
   const restoringScrollRef = useRef(false)
@@ -516,8 +516,6 @@ export function SheetTable({
     setSelectedRow(null)
     setSelectedRows(new Set())
     setSelectedCol(null)
-    selectedRowRef.current = null
-    selectedColRef.current = null
     setRangeSel(null)
     setAllSelected(false)
     editingCellRef.current = null
@@ -745,9 +743,9 @@ export function SheetTable({
   }, [editingCell, editingCol])
 
   useEffect(() => {
-    // 触屏设备选单元格时不自动聚焦输入框，否则一选中就弹出软键盘；
-    // 真正进入编辑（长按“修改内容”/双击空白行）时照常聚焦
-    coarsePointerRef.current = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches)
+    // 触屏设备不启用输入代理：否则一选中单元格就弹出软键盘，手机端继续走长按/双击编辑
+    const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+    setCaptureEnabled(!coarse)
   }, [])
 
   useEffect(() => { meRef.current = me }, [me])
@@ -788,24 +786,15 @@ export function SheetTable({
     const addedIds: number[] = []
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
     let orderChanged = false
-    changed.forEach(rawItem => {
-      let item: any = rawItem
+    changed.forEach(item => {
       // 正在编辑的行先不覆盖，避免输入被远端数据冲掉
       if (editingCellRef.current?.rowId === item.id) return
       touched = true
       let replacedRenderKey: number | undefined
       const existing = byId.get(item.id)
-      // 本机刚改过这一行：短时间内不接受远端整行快照（慢网/慢库时回传的是旧版本，会把刚录的内容盖掉）
+      // 本机刚改过这一行：短时间内不接受远端整行快照（慢网/慢库回传的旧版本会把刚录的内容盖掉）
       const localEditedAt = localEditAtRef.current.get(item.id)
       if (localEditedAt && Date.now() - localEditedAt < 20000) return
-      // 本地刚改、还没落库的格子：远端推来的整行数据里没有它，直接覆盖会把刚输入的内容抹掉（闪一下/慢慢消失）。
-      // 这里把这些格子叠加回去，等服务端那次保存返回后自然一致
-      const pendingCells = pendingCellsRef.current.get(item.id)
-      if (pendingCells && pendingCells.size) {
-        const mergedData: any = { ...(item.data || {}) }
-        pendingCells.forEach((v, k) => { mergedData[k] = v })
-        item = { ...item, data: mergedData }
-      }
       // 本地版本更新时忽略（避免旧数据把刚编辑的内容盖回去）；版本相同但内容确实变了（批量保存/填色）则要更新
       if (existing) {
         if (existing.version > item.version) return
@@ -1206,10 +1195,6 @@ export function SheetTable({
       next.data = { ...next.data, __deleted: true }
     }
     savingRef.current += 1
-    // 记录“这一格正在保存”，供 applyChangedRows 兜底（见那里的说明）
-    let pendingRowId: number | null = null
-    let pendingColKey = ''
-    let pendingValue: any = ''
     try {
       if (row._blank) {
         if (value === '' || value == null) return
@@ -1309,15 +1294,6 @@ export function SheetTable({
       setPinnedIds(prev => (prev.has(row.id) ? prev : new Set(prev).add(row.id)))
       // 记录历史不阻塞保存：慢的时候一次要好几秒，会拖慢连续录入
       void logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]), undoItem)
-      // 记录这一格处于“保存中”，实时同步推来的整行数据要把它叠加回来，不能把它盖掉
-      {
-        const pm = pendingCellsRef.current.get(row.id) || new Map<string, any>()
-        pm.set(key, next.data[key])
-        pendingCellsRef.current.set(row.id, pm)
-        pendingRowId = row.id
-        pendingColKey = key
-        pendingValue = next.data[key]
-      }
       // 只提交“这一格”的改动（colKey/value），由服务端合并到最新行数据里。
       // 之前提交整行的旧快照，同一行连续快速编辑多个单元格时，先发的请求会把后改的格子覆盖掉，
       // 表现为“有的单元格有内容、有的没保存”。
@@ -1358,14 +1334,6 @@ export function SheetTable({
       alert(e?.message || '保存失败，请重试')
     } finally {
       savingRef.current = Math.max(0, savingRef.current - 1)
-      // 保存流程结束（成功或失败）解除“保存中”标记；期间若同一格又被改过，保留新的标记
-      if (pendingRowId != null) {
-        const pm = pendingCellsRef.current.get(pendingRowId)
-        if (pm && pm.get(pendingColKey) === pendingValue) {
-          pm.delete(pendingColKey)
-          if (!pm.size) pendingCellsRef.current.delete(pendingRowId)
-        }
-      }
     }
   }
 
@@ -1799,8 +1767,6 @@ export function SheetTable({
     setSelectedRow(null)
     setSelectedRows(new Set())
     setSelectedCol(null)
-    selectedRowRef.current = null
-    selectedColRef.current = null
     setRangeSel(null)
   }
 
@@ -1893,7 +1859,6 @@ export function SheetTable({
       const nextCols = normalizeCols(d.columns)
       setCols(nextCols)
       setSelectedCol(null)
-      selectedColRef.current = null
       if (isPage && pageId) await persistCols(nextCols)
       else saveColsCache(sheetId, nextCols)
     } else {
@@ -2412,107 +2377,15 @@ export function SheetTable({
     setSortDir('asc')
   }
 
-  // 编辑结束后把焦点交回那个常驻输入框（不可见时交回表格），下一次键入从第一个字母就进入输入框
+  // 编辑结束后把焦点交回单元格输入代理（没有代理时给回表格），下一次键入从第一个字母就进入输入框
   function focusCellSurface() {
     window.setTimeout(() => {
-      const el = editorRef.current
+      const capture = captureRef.current
       // 禁止浏览器为了让焦点元素可见而自动滚动，否则提交后视图会跳、看着像闪一下
-      if (el && el.style.visibility !== 'hidden') el.focus({ preventScroll: true })
+      if (capture) capture.focus({ preventScroll: true })
       else rootRef.current?.focus({ preventScroll: true })
     }, 0)
   }
-
-  // 拼音输入法组合状态是否还在进行。组合结束事件在“切换焦点/点其它单元格”时可能收不到，
-  // 超过 2 秒没有更新就自动解除；否则会一直以为在组合中，表现为新格子打不进字、内容残留到下一格
-  function composingNow() {
-    if (!composingRef.current) return false
-    if (Date.now() - composingAtRef.current > 2000) {
-      composingRef.current = false
-      return false
-    }
-    return true
-  }
-
-  // 把常驻输入框摆到当前选中单元格上：位置、尺寸、字体/对齐/颜色全部跟该单元格一致。
-  // 非编辑时它透明且不吃鼠标事件（点击照样落在下面真正的单元格上），只负责接住键盘输入；
-  // 编辑时它显示内容，文字就直接出现在这一格里，不需要任何“隐藏文字 / 显形”的切换，所以不会闪。
-  function syncEditor(attempt = 0) {
-    const el = editorRef.current
-    if (!el) return
-    const rowId = selectedRowRef.current
-    const colKey = selectedColRef.current
-    const editing = editingCellRef.current
-    if (!rowId || !colKey || readOnly) {
-      el.style.visibility = 'hidden'
-      el.style.pointerEvents = 'none'
-      el.style.opacity = '0'
-      if (el.value) el.value = ''
-      if (document.activeElement === el) el.blur()
-      return
-    }
-    const td = rootRef.current?.querySelector(`td[data-cell="${rowId}:${colKey}"]`) as HTMLTableCellElement | null
-    if (!td || !contentRef.current) {
-      // 该行还没渲染出来（虚拟滚动/正在滚动）：下一帧再试。
-      // 期间不改可见性也不动焦点，避免快速按方向键滚动时输入焦点丢失导致后续按键失效
-      if (attempt < 6) { requestAnimationFrame(() => syncEditor(attempt + 1)); return }
-      return
-    }
-    const contentRect = contentRef.current.getBoundingClientRect()
-    const rect = td.getBoundingClientRect()
-    // 用 client* 让输入框落在单元格的边框以内，单元格自身的选中边框仍然可见
-    el.style.top = `${rect.top - contentRect.top + td.clientTop}px`
-    el.style.left = `${rect.left - contentRect.left + td.clientLeft}px`
-    el.style.width = `${td.clientWidth}px`
-    el.style.height = `${td.clientHeight}px`
-    // 继承该单元格的样式，保证文字位置与平时显示的一模一样（不会因为换行/字号跳动）
-    const cs = window.getComputedStyle(td)
-    el.style.fontFamily = cs.fontFamily
-    el.style.fontSize = cs.fontSize
-    el.style.fontWeight = cs.fontWeight
-    el.style.fontStyle = cs.fontStyle
-    el.style.letterSpacing = cs.letterSpacing
-    el.style.lineHeight = cs.lineHeight
-    el.style.color = cs.color
-    el.style.caretColor = cs.color
-    el.style.backgroundColor = cs.backgroundColor
-    el.style.textAlign = cs.textAlign
-    el.style.padding = cs.padding
-    el.style.visibility = 'visible'
-    // 状态列用原生下拉，输入框让开，避免把下拉挡住
-    if (td.dataset.status === '1') {
-      el.style.visibility = 'hidden'
-      el.style.pointerEvents = 'none'
-      el.style.opacity = '0'
-      if (el.value) el.value = ''
-      return
-    }
-    if (editing) {
-      el.style.pointerEvents = 'auto'
-      el.style.opacity = '1'
-      // 输入框里的内容就是唯一真相：这里不再回写 value，
-      // 否则拼音组合/正在打字时被重新摆放一次就会把输入重置，表现为“闪一下、字少了”
-      if (document.activeElement !== el && !composingNow()) el.focus({ preventScroll: true })
-    } else {
-      el.style.pointerEvents = 'none'
-      el.style.opacity = '0'
-      // 非编辑态清空：下一次直接输入不会接在上一次的内容后面（拼音组合过程中不能动它）
-      if (el.value && !composingNow()) el.value = ''
-      // 已选格子但焦点不在任何地方（例如刚点进来时输入框还是隐藏的、focus 没生效）：补一次聚焦，
-      // 保证点一下单元格就能直接打字，不需要再点第二下。焦点在别的输入框上时绝不抢
-      const ae = document.activeElement as HTMLElement | null
-      if (!coarsePointerRef.current && ae !== el && (!ae || ae === document.body)) {
-        el.focus({ preventScroll: true })
-      }
-    }
-  }
-
-  // 选中格/编辑状态变化、行列表或滚动窗口变化后重新摆放输入框。
-  // 依赖 displayed（行顺序/筛选/排序/增删任何变化都会换新数组）：只要行位置可能变了就重新对齐，
-  // 避免输入框还停在旧位置、看着像“这一格的内容跑到别的行/闪了一下”。
-  useLayoutEffect(() => {
-    syncEditor()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedRow, selectedCol, editingCell, start, end, displayed, readOnly, cols, viewH])
 
   // 选区同时写 state 与 ref：后面所有异步回调都用 ref 判断“用户现在到底选着哪一格”，
   // 避免保存返回时把已经点到别处的选区又抢回上一格（表现为“闪烁一下又跳回去”）
@@ -2553,7 +2426,9 @@ export function SheetTable({
       if (editingCellRef.current?.rowId !== rowId) return
       const row = rowsRef.current.find(r => r.id === rowId)
       if (!row) return
-      const el = editorRef.current
+      const el = rootRef.current?.querySelector(
+        `input[data-row-id="${rowId}"][data-col-key="${colKey}"]`,
+      ) as HTMLInputElement | null
       const value = el?.value ?? ''
       if (!value || value === lastSentDraftRef.current) return
       lastSentDraftRef.current = value
@@ -2562,10 +2437,27 @@ export function SheetTable({
     return () => clearInterval(timer)
   }, [editingCell, sheetId])
 
-  // 编辑结束后清空缓存内容：输入框由 syncEditor 统一清空，下一个单元格不会接着上一格的内容
+  // 空白行变成临时行后输入框是新节点：渲染完把刚输入的字补回去，避免“首字被吃掉”
+  useLayoutEffect(() => {
+    const pending = pendingInputRef.current
+    if (!pending) return
+    pendingInputRef.current = null
+    const el = rootRef.current?.querySelector(
+      `input[data-row-id="${pending.rowId}"][data-col-key="${pending.colKey}"]`,
+    ) as HTMLInputElement | null
+    if (!el) return
+    if (el.value !== pending.value) el.value = pending.value
+    el.focus({ preventScroll: true })
+    try { el.setSelectionRange(el.value.length, el.value.length) } catch {}
+  }, [editingCell])
+
+  // 编辑结束后清空输入框：放在 layout effect 里，此时输入框已经透明，清空不会再闪一下；
+  // 下一次直接输入时不会把上一次的内容接在后面
   useLayoutEffect(() => {
     if (editingCell) return
     editValueRef.current = ''
+    const el = captureRef.current
+    if (el && el.value) el.value = ''
   }, [editingCell])
 
   // 提交/取消编辑后清掉这条草稿，别人就不会一直看到“编辑中”的旧文字
@@ -2625,20 +2517,21 @@ export function SheetTable({
     }
     editingCellRef.current = { rowId: target.id, colKey }
     setEditingCell({ rowId: target.id, colKey })
-    const want = initial ?? String(target.data[colKey] ?? '')
-    editValueRef.current = want
-    setEditValue(want)
+    editValueRef.current = initial ?? String(target.data[colKey] ?? '')
+    setEditValue(initial ?? String(target.data[colKey] ?? ''))
     lastSentDraftRef.current = ''
-    // 输入框是常驻的那一个，这里同步把内容/首个字符放进去并聚焦：
-    // 已经在位置的输入框原地变成“编辑态”，不会重建节点，所以进入编辑这一瞬间不闪、也不丢字
-    const inputEl = editorRef.current
+    // 编辑框就是选中单元格上那个输入框（不重新创建）：把当前内容/首个字符放进去并聚焦，进入编辑时不会闪
+    const inputEl = rootRef.current?.querySelector(
+      `input[data-row-id="${target.id}"][data-col-key="${colKey}"]`,
+    ) as HTMLInputElement | null
     if (inputEl) {
-      if (inputEl.style.visibility === 'hidden') inputEl.style.visibility = 'visible'
-      inputEl.style.pointerEvents = 'auto'
-      inputEl.style.opacity = '1'
+      const want = initial ?? String(target.data[colKey] ?? '')
       if (inputEl.value !== want) inputEl.value = want
       if (document.activeElement !== inputEl) inputEl.focus({ preventScroll: true })
-      try { inputEl.setSelectionRange(want.length, want.length) } catch {}
+    } else {
+      // 空白行刚变成临时行，输入框还没渲染出来：记下内容，等渲染完再补进新输入框，
+      // 否则刚敲的第一个字符会丢
+      pendingInputRef.current = { rowId: target.id, colKey, value: initial ?? String(target.data[colKey] ?? '') }
     }
   }
 
@@ -2657,11 +2550,11 @@ export function SheetTable({
   }
 
   function commitCellEdit() {
-    // 以 ref 为准：state 可能还没跟上（快速点/回车时），用 state 判断会直接跳过保存，内容就丢了
-    const cell = editingCellRef.current
-    if (!cell) return
+    if (!editingCell) return
     // 拼音输入法组合过程中 editValue 可能是旧值，直接取输入框里的真实内容
-    const inputEl = editorRef.current
+    const inputEl = rootRef.current?.querySelector(
+      `input[data-row-id="${editingCell.rowId}"][data-col-key="${editingCell.colKey}"]`,
+    ) as HTMLInputElement | null
     // 取值的优先级：输入框里的真实内容 → 输入过程中缓存的 ref → 状态值。
     // 快速点击切换单元格时，输入框可能还是上一格的节点（值已经被清空），
     // 只读输入框会把内容当空值提交，表现就是“闪一下、内容消失”，所以这里必须有兜底
@@ -2677,20 +2570,17 @@ export function SheetTable({
     // 统一在编辑器关闭后的 layout effect 里清（那时输入框已经透明，看不见）
     lastSentDraftRef.current = ''
     // 回车后紧接着的 blur 会再次触发提交，这里加锁避免同一单元格重复保存（空格行会重复建行）
-    const cellSig = `${cell.rowId}:${cell.colKey}:${finalValue}`
+    const cellSig = `${editingCell.rowId}:${editingCell.colKey}:${finalValue}`
     if (commitGuardRef.current === cellSig) {
       editingCellRef.current = null
       setEditingCell(null)
-      composingRef.current = false
       return
     }
     commitGuardRef.current = cellSig
     window.setTimeout(() => { if (commitGuardRef.current === cellSig) commitGuardRef.current = '' }, 600)
+    const cell = editingCell
     editingCellRef.current = null
     setEditingCell(null)
-    // 提交结束，组合状态一律解除：否则输入法组合结束时丢事件会把“正在组合”卡住，
-    // 之后新格子的输入被当成拼音忽略、输入框内容也不会被清空（表现为打不进去/内容跑到下一格）
-    composingRef.current = false
     // 内容已经提交，清掉“编辑中”的草稿，避免别人还看到旧文字
     clearDraft(cell.rowId, cell.colKey)
     {
@@ -3114,20 +3004,25 @@ export function SheetTable({
     setRangeSel(null)
     if (targetIdx * ROW_H < scrollTop) boxRef.current?.scrollTo({ top: targetIdx * ROW_H })
     else if ((targetIdx + 1) * ROW_H > scrollTop + viewH) boxRef.current?.scrollTo({ top: (targetIdx + 1) * ROW_H - viewH })
-    if (selectedCol) requestAnimationFrame(() => syncEditor())
+    if (selectedCol) {
+      requestAnimationFrame(() => {
+        const el = rootRef.current?.querySelector(`[data-row-id="${nextRow.id}"][data-col-key="${selectedCol}"]`) as HTMLElement | null
+        el?.focus()
+      })
+    }
   }
 
   // 输入代理：只有“用户真的按了键”才算输入；其他软件热键直接注入的文字一律丢弃，
   // 避免莫名其妙往其它单元格里填内容
-  function seedFromCapture(el: HTMLInputElement) {
+  function seedFromCapture(el: HTMLInputElement, rowId: number, colKey: string) {
     const text = el.value
     if (!text) return
     // 注意：这里绝对不能因为“按键时间较早”就把输入框清空。
     // 之前用 800ms 判断外部工具注入文字，结果正常快速输入（点击后立刻打字）也会被清掉，
     // 表现就是“刚打的字闪一下就没了”，已去掉这个判断。
     // 以“当前真正选中的单元格”为准：刚点了别的格子就立刻输入时，也不会把字写到上一格
-    const targetRowId = selectedRowRef.current
-    const targetColKey = selectedColRef.current
+    const targetRowId = selectedRowRef.current != null ? selectedRowRef.current : rowId
+    const targetColKey = selectedColRef.current || colKey
     const row = allRows.find(item => item.id === targetRowId)
     if (!row || !targetColKey || readOnly) { el.value = ''; return }
     // 已经在编辑这一格（组合结束的兜底会和 change 重复触发）：不要重复进入，也不清空已输入的文字
@@ -3138,29 +3033,23 @@ export function SheetTable({
   }
 
   // 编辑中：内容变化即时同步给别人（拼音组合中的半截拼音不推）
-  function handleEditorChange(e: React.ChangeEvent<HTMLInputElement>) {
-    if ((e.nativeEvent as any).isComposing || composingNow()) return
-    const cur = editingCellRef.current
-    const value = e.currentTarget.value
-    editValueRef.current = value
-    lastSentDraftRef.current = value
-    if (!cur) return
-    const row = rowsRef.current.find(r => r.id === cur.rowId)
-    if (row) pushDraft(draftRowId(row), cur.colKey, value)
+  function handleEditorChange(e: React.ChangeEvent<HTMLInputElement>, row: Row, colKey: string) {
+    if ((e.nativeEvent as any).isComposing || composingRef.current) return
+    editValueRef.current = e.currentTarget.value
+    lastSentDraftRef.current = e.currentTarget.value
+    pushDraft(draftRowId(row), colKey, e.currentTarget.value)
   }
 
-  function handleEditorKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+  function handleEditorKeyDown(e: React.KeyboardEvent<HTMLInputElement>, row: Row, colKey: string) {
     // 组合中的回车是选候选词，不能当成保存
-    if (e.nativeEvent.isComposing || composingNow()) return
-    const cur = editingCellRef.current
+    if (e.nativeEvent.isComposing || composingRef.current) return
     if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); focusCellSurface() }
     if (e.key === 'Escape') {
       e.preventDefault()
-      if (!cur) return
-      clearDraft(cur.rowId, cur.colKey)
+      clearDraft(row.id, colKey)
       editingCellRef.current = null
       setEditingCell(null)
-      dropTempRow(cur.rowId)
+      dropTempRow(row.id)
       focusCellSurface()
     }
   }
@@ -3178,7 +3067,7 @@ export function SheetTable({
     captureKeyAtRef.current = Date.now()
     const native: any = e.nativeEvent
     // 拼音组合过程中的按键一律交还输入法，绝不拦截，否则首个字母就会丢
-    if (native.isComposing || composingNow() || e.key === 'Process' || native.keyCode === 229) return
+    if (native.isComposing || composingRef.current || e.key === 'Process' || native.keyCode === 229) return
     const ctrl = e.ctrlKey || e.metaKey
     const row = allRows.find(item => item.id === selectedRowRef.current)
     const colKey = selectedColRef.current
@@ -3659,7 +3548,7 @@ export function SheetTable({
           setScrollTop((e.target as HTMLDivElement).scrollTop)
         }}
       >
-        <div ref={contentRef} style={{ height: totalH + 40, position: 'relative' }}>
+        <div style={{ height: totalH + 40, position: 'relative' }}>
           <div className="sticky top-0 z-40 bg-white" style={{ borderBottom: '1px solid #000' }}>
             <table className="min-w-full text-sm border-collapse" style={{ tableLayout: 'fixed', width: tableWidth, borderCollapse: 'collapse' }}>
               <colgroup>
@@ -4024,8 +3913,6 @@ export function SheetTable({
                           key={c.key}
                           colSpan={colSpan}
                           rowSpan={rowSpan}
-                          data-cell={`${r.id}:${c.key}`}
-                          data-status={isStatusCol ? '1' : undefined}
                           style={{ ...cellStyle(r, c.key), border: '1px solid #000' }}
                           className={`p-1 relative select-none ${isCellSel || isRowSel || isColSel || inRange ? orangeBox : ''}`}
                           onTouchStart={e => startLongPress(e, r, c.key)}
@@ -4063,19 +3950,8 @@ export function SheetTable({
                             applySelection(r.id, c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
                             setAllSelected(false)
-                            // 只读账号没有输入框、触屏设备不弹软键盘：焦点给回表格，保证键盘输入/复制快捷键照常可用
-                            if (readOnly || coarsePointerRef.current) rootRef.current?.focus()
-                            // 点的是表格里的格子：焦点直接交给常驻输入框。
-                            // 必须先把输入框恢复可见再聚焦，否则它还是隐藏的、focus 不生效，
-                            // 用户点完第一下直接打字会打不进去（要再点一次才行）。顺带清掉上一格残留内容
-                            else {
-                              const el = editorRef.current
-                              if (el) {
-                                el.style.visibility = 'visible'
-                                el.value = ''
-                                el.focus({ preventScroll: true })
-                              }
-                            }
+                            // 选中后交给新渲染的输入代理（autoFocus），不要聚焦旧格的输入框，否则会触发多余滚动
+                            if (!captureRef.current) rootRef.current?.focus()
                           }}
                           onMouseEnter={() => {
                             if (!draggingRef.current || !draggingStartRef.current) return
@@ -4110,13 +3986,54 @@ export function SheetTable({
                             </select>
                           ) : (
                             <>
-                            {/* 单元格只显示文字；编辑时的输入框是全表唯一的那一个（绝对定位覆盖在这一格上），
-                                这里不再创建/销毁输入框，所以快速切换单元格也不会闪、不会丢字 */}
+                            {/* 文字与输入框共用同一个单元格：编辑时文字隐身、由同一个输入框显示内容，
+                                进入编辑不重建 DOM，输入时不会闪；非编辑时输入框透明，作为输入代理 */}
                             <span className={`block w-full truncate ${isEditing ? 'invisible' : ''}`} data-row-id={r.id} data-col-key={c.key}>
                               {!isEditing && remoteDrafts[draftKeyOf(r, c.key)] && remoteDrafts[draftKeyOf(r, c.key)] !== String(val ?? '')
                                 ? <span className="text-blue-600 opacity-80">{remoteDrafts[draftKeyOf(r, c.key)]}</span>
                                 : displayValue(c.key, val)}
                             </span>
+                            {(isEditing || (captureEnabled && isCellSel && !readOnly)) && (
+                              // 非受控输入：打字时不触发整表重渲染，拼音输入法也不会被打断
+                              <input
+                                ref={cellInputRef}
+                                data-row-id={r.id}
+                                data-col-key={c.key}
+                                data-editing={isEditing ? '1' : undefined}
+                                data-capture={isEditing ? undefined : '1'}
+                                autoComplete="off"
+                                spellCheck={false}
+                                aria-label="单元格输入"
+                                onBlur={commitCellEdit}
+                                onChange={e => (isEditing
+                                  ? handleEditorChange(e, r, c.key)
+                                  : seedFromCapture(e.currentTarget, r.id, c.key))}
+                                onKeyDown={e => (isEditing ? handleEditorKeyDown(e, r, c.key) : handleCaptureKeyDown(e))}
+                                onPaste={isEditing ? undefined : handleCellPaste}
+                                onCompositionStart={() => {
+                                  composingRef.current = true
+                                  composingAtRef.current = Date.now()
+                                  captureKeyAtRef.current = Date.now()
+                                }}
+                                onCompositionEnd={e => {
+                                  composingRef.current = false
+                                  const el = e.currentTarget
+                                  captureKeyAtRef.current = Date.now()
+                                  if (isEditing) {
+                                    // 组合结束（选完字）立刻把完整内容同步给别人
+                                    lastSentDraftRef.current = el.value
+                                    pushDraft(draftRowId(r), c.key, el.value)
+                                  } else {
+                                    // change 事件紧随其后，这里等一拍兜底，输入法不触发 change 时也不会丢字
+                                    window.setTimeout(() => { if (el.value) seedFromCapture(el, r.id, c.key) }, 0)
+                                  }
+                                }}
+                                className={isEditing
+                                  ? 'absolute inset-0 m-0 h-full w-full border-0 bg-transparent p-1 outline-none select-text [font:inherit] [color:inherit] [text-align:inherit]'
+                                  : 'absolute inset-0 h-full w-full cursor-default overflow-hidden bg-transparent text-transparent caret-transparent outline-none'}
+                                style={isEditing ? undefined : { opacity: 0 }}
+                              />
+                            )}
                             </>
                           )}
                         </td>
@@ -4132,50 +4049,6 @@ export function SheetTable({
               )}
             </tbody>
           </table>
-          {/* 全表唯一的单元格输入框：由 syncEditor 定位到当前选中格上。
-              非编辑时透明、不吃鼠标事件（只接键盘 / 输入法），编辑时直接显示内容。
-              整个表格只有这一个节点，快速连续输入时按键不会落到被卸载的旧输入框里 */}
-          <input
-            ref={editorRef}
-            id="sheet-cell-editor"
-            name="sheet-cell-editor"
-            autoComplete="off"
-            spellCheck={false}
-            aria-label="单元格输入"
-            onBlur={() => { composingRef.current = false; if (editingCellRef.current) commitCellEdit() }}
-            onChange={e => {
-              if (editingCellRef.current) { handleEditorChange(e); return }
-              // 拼音组合过程中先不进入编辑，等组合结束（选完字）再带着完整文字进入，避免半截拼音上屏
-              if (composingNow() || (e.nativeEvent as any).isComposing) return
-              seedFromCapture(e.currentTarget)
-            }}
-            onKeyDown={e => (editingCellRef.current ? handleEditorKeyDown(e) : handleCaptureKeyDown(e))}
-            onPaste={e => { if (!editingCellRef.current) handleCellPaste(e) }}
-            onCompositionStart={() => {
-              composingRef.current = true
-              composingAtRef.current = Date.now()
-              captureKeyAtRef.current = Date.now()
-            }}
-            onCompositionUpdate={() => { composingAtRef.current = Date.now() }}
-            onCompositionEnd={e => {
-              composingRef.current = false
-              const el = e.currentTarget
-              captureKeyAtRef.current = Date.now()
-              const cur = editingCellRef.current
-              if (cur) {
-                // 组合结束（选完字）立刻把完整内容同步给别人
-                const row = rowsRef.current.find(r => r.id === cur.rowId)
-                if (row) {
-                  lastSentDraftRef.current = el.value
-                  pushDraft(draftRowId(row), cur.colKey, el.value)
-                }
-              } else {
-                // change 事件紧随其后，这里等一拍兜底，输入法不触发 change 时也不会丢字
-                window.setTimeout(() => { if (el.value) seedFromCapture(el) }, 0)
-              }
-            }}
-            className="absolute z-30 m-0 overflow-hidden border-0 bg-transparent outline-none select-text"
-          />
         </div>
       </div>
 
