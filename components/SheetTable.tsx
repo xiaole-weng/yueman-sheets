@@ -342,6 +342,13 @@ export function SheetTable({
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set())
   const [selectedCol, setSelectedCol] = useState<string | null>(null)
   const [rangeSel, setRangeSel] = useState<RangeSel | null>(null)
+  // 选区实时镜像：异步保存返回后据此判断用户是否已经点了别的单元格，避免把选中格抢回来
+  const selectedRowRef = useRef<number | null>(null)
+  const selectedColRef = useRef<string | null>(null)
+  useEffect(() => { selectedRowRef.current = selectedRow }, [selectedRow])
+  useEffect(() => { selectedColRef.current = selectedCol }, [selectedCol])
+  // 同一次粘贴/保存可能被容器和全局监听同时触发，用它去重
+  const lastPasteAtRef = useRef(0)
   const [editingCol, setEditingCol] = useState<string | null>(null)
   const [editingCell, setEditingCell] = useState<{ rowId: number; colKey: string } | null>(null)
   const [editValue, setEditValue] = useState('')
@@ -1024,8 +1031,11 @@ export function SheetTable({
           })
           setPinnedIds(prev => new Set(prev).add(data.row.id))
           const undoItem = pushUndoSnapshot(prevSnapshot)
-          setSelectedRow(data.row.id)
-          setSelectedCol(key)
+          // 只有用户还停在这一行时才更新选区；已经点了别的单元格就不要抢回来（否则会“跳到别的格”）
+          if (selectedRowRef.current === row.id) {
+            setSelectedRow(data.row.id)
+            setSelectedCol(key)
+          }
           await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([data.row.id]), undoItem)
           return
         } finally {
@@ -2171,7 +2181,7 @@ export function SheetTable({
         updateRows(nextRows)
         const undoItem = pushUndoSnapshot(prev)
         await logSheetHistory('edit-cell', prev, nextRows, new Set([data.row.id]), undoItem)
-        setSelectedRow(data.row.id)
+        if (selectedRowRef.current === row.id) setSelectedRow(data.row.id)
       } else {
         const undoItem = pushUndoSnapshot(prev)
         const nextRows = prev.map(item => item.id === row.id ? { ...item, data: nextData } : item)
@@ -2255,6 +2265,10 @@ export function SheetTable({
 
   async function pasteAtSelection(externalText?: string) {
     if (readOnly) return
+    // 同一次 Ctrl+V 可能被容器与全局粘贴监听各触发一次，250ms 内只执行一次，避免重复粘贴出一行
+    const nowPaste = Date.now()
+    if (nowPaste - lastPasteAtRef.current < 250) return
+    lastPasteAtRef.current = nowPaste
     let matrix: string[][] | null = null
     let styleMatrix: Array<Array<Record<string, any>>> | null = null
     if (externalText) {
@@ -2835,6 +2849,31 @@ export function SheetTable({
           const text = e.clipboardData.getData('text/plain')
           if (text) void pasteAtSelection(text)
         }}
+        // 还没进入编辑就开始拼音输入时，浏览器是在整个表格容器上组合首字母的。
+        // 这里把组合内容实时镜像到编辑框，避免“首个字母被省略 / 整段丢失”
+        onCompositionStart={e => {
+          if ((e.target as HTMLElement)?.tagName === 'INPUT') return
+          const row = allRows.find(r => r.id === selectedRowRef.current)
+          if (row && selectedColRef.current && !readOnly) {
+            composingRef.current = true
+            startCellEdit(row, selectedColRef.current, '')
+          }
+        }}
+        onCompositionUpdate={e => {
+          if ((e.target as HTMLElement)?.tagName === 'INPUT') return
+          const input = document.querySelector('input[data-editing="1"]') as HTMLInputElement | null
+          if (input && typeof e.data === 'string') input.value = e.data
+        }}
+        onCompositionEnd={e => {
+          if ((e.target as HTMLElement)?.tagName === 'INPUT') return
+          composingRef.current = false
+          const input = document.querySelector('input[data-editing="1"]') as HTMLInputElement | null
+          if (!input) return
+          input.value = typeof e.data === 'string' ? e.data : input.value
+          input.focus()
+          const len = input.value.length
+          try { input.setSelectionRange(len, len) } catch {}
+        }}
         onScroll={e => {
           if (restoringScrollRef.current) return
           setScrollTop((e.target as HTMLDivElement).scrollTop)
@@ -3268,6 +3307,7 @@ export function SheetTable({
                           ) : isEditing ? (
                             <input
                               autoFocus
+                              data-editing="1"
                               data-row-id={r.id}
                               data-col-key={c.key}
                               // 非受控输入：打字时不触发整表重渲染，单元格不会再闪烁，拼音输入法也不会被打断
