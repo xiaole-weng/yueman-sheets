@@ -34,6 +34,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       let since = new Date()
       let lastVersion = ''
       let lastViewAt = 0
+      let lastDraftVersion = ''
       let ticks = 0
 
       const tick = async () => {
@@ -57,16 +58,25 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
               viewers,
               me: { id: user.id, username: user.username, role: user.role },
             })
+            // 关页面/断线的人不会回调清草稿，定期清掉超时的“编辑中”文字
+            await prisma.sheetDraft.deleteMany({
+              where: { sheetId, updatedAt: { lt: new Date(now.getTime() - 60_000) } },
+            })
           }
 
-          // 数据版本与共享视图一次并发取回，缩短每个 tick 的等待时间
-          const [agg, viewState] = await Promise.all([
+          // 数据版本、共享视图、编辑中草稿一次并发取回，缩短每个 tick 的等待时间
+          const [agg, viewState, draftAgg] = await Promise.all([
             prisma.excelRow.aggregate({
               where: { sheetId },
               _max: { updatedAt: true },
               _count: { _all: true },
             }),
             prisma.sheetViewState.findUnique({ where: { sheetId } }),
+            prisma.sheetDraft.aggregate({
+              where: { sheetId },
+              _max: { updatedAt: true },
+              _count: { _all: true },
+            }),
           ])
           const version = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}`
           if (version !== lastVersion) {
@@ -89,6 +99,17 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
               changes,
               changesTruncated: changes.length >= 3000,
             })
+          }
+
+          // 正在编辑的单元格内容：有人边打字边同步，别人（含管理员）就能实时看到
+          const draftVersion = `${draftAgg._max.updatedAt ? draftAgg._max.updatedAt.getTime() : 0}|${draftAgg._count._all}`
+          if (draftVersion !== lastDraftVersion) {
+            lastDraftVersion = draftVersion
+            const drafts = await prisma.sheetDraft.findMany({
+              where: { sheetId },
+              select: { rowId: true, colKey: true, value: true, updatedBy: true },
+            })
+            send('drafts', { drafts })
           }
 
           if (viewState && viewState.updatedAt.getTime() !== lastViewAt) {

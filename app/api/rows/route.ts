@@ -37,8 +37,8 @@ export async function GET(req: NextRequest) {
   await requireUser()
   const sheetId = Number(req.nextUrl.searchParams.get('sheetId'))
   const offset = Number(req.nextUrl.searchParams.get('offset') || 0)
-  // 上限放宽到 2 万行：首屏一次拿完整个表，少几轮往返，打开文件更快
-  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 1000), 20000)
+  // 单次最多 5 万行：表会一直变大，客户端按 total 分页取完，不在行数上设死上限
+  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 1000), 50000)
   if (!Number.isFinite(sheetId) || sheetId <= 0) return Response.json({ rows: [], total: 0 })
 
   const [rows, total] = await Promise.all([

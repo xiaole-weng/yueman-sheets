@@ -397,6 +397,8 @@ export function SheetTable({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initialFilter?.sortDir || 'asc')
   const [viewers, setViewers] = useState<Array<{ userId: number; username: string; role: string }>>([])
   const [me, setMe] = useState<{ id: number; username: string; role: string } | null>(null)
+  // 别人正在编辑的单元格内容（key = rowId:colKey），实时显示，提交后自动消失
+  const [remoteDrafts, setRemoteDrafts] = useState<Record<string, string>>({})
   const [actionMenu, setActionMenu] = useState<{ x: number; y: number; rowId: number; colKey: string | null } | null>(null)
   const [mobileEdit, setMobileEdit] = useState<{ rowId: number; colKey: string | null; drafts: Record<string, string> } | null>(null)
 
@@ -413,6 +415,10 @@ export function SheetTable({
   // 组合结束后再把整段文字交给编辑框，彻底避免首个字母被当成普通按键提前拦截而丢失
   const captureRef = useRef<HTMLInputElement | null>(null)
   const [captureEnabled, setCaptureEnabled] = useState(false)
+  // SSE 回调里要用到“我是谁”，用 ref 保存最新值
+  const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
+  // 编辑中内容的推送节流
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
   const composingBufRef = useRef('')
   // 本机正在编辑时暂存的远端改动，编辑结束后一次性应用
@@ -559,18 +565,27 @@ export function SheetTable({
         setLoading(false)
       }
       if (total > all.length) {
-        // 每次拉 8000 行，1.4 万行的表只有两轮往返，打开速度明显更快
+        // 每次拉 8000 行、每轮并发 4 个请求，按 total 一直取到完整为止（表会持续变大，不设行数死上限）
         const pageSize = 8000
-        const offsets: number[] = []
-        for (let offset = all.length; offset < total && offset < 200000; offset += pageSize) offsets.push(offset)
-        const pages = await Promise.all(offsets.map(offset =>
-          fetch(`/api/rows?sheetId=${sheetId}&offset=${offset}&limit=${pageSize}`, { cache: 'no-store' })
-            .then(async r => (r.ok ? await r.json().catch(() => null) : null))
-            .catch(() => null),
-        ))
-        // 任一页失败就放弃本次覆盖，避免只拿到一部分行造成“行变少/闪烁”
-        if (pages.some(page => !page || !Array.isArray(page?.rows))) return
-        for (const page of pages) all = all.concat(Array.isArray(page?.rows) ? page.rows : [])
+        while (all.length < total) {
+          const offsets: number[] = []
+          for (let i = 0; i < 4; i++) {
+            const offset = all.length + i * pageSize
+            if (offset < total) offsets.push(offset)
+          }
+          if (!offsets.length) break
+          const pages = await Promise.all(offsets.map(offset =>
+            fetch(`/api/rows?sheetId=${sheetId}&offset=${offset}&limit=${pageSize}`, { cache: 'no-store' })
+              .then(async r => (r.ok ? await r.json().catch(() => null) : null))
+              .catch(() => null),
+          ))
+          // 任一页失败就放弃本次覆盖，避免只拿到一部分行造成“行变少/闪烁”
+          if (pages.some(page => !page || !Array.isArray(page?.rows))) return
+          const before = all.length
+          for (const page of pages) all = all.concat(Array.isArray(page?.rows) ? page.rows : [])
+          // 服务端没再返回新行时立即结束，避免 total 与实际行数不一致时死循环
+          if (all.length === before) break
+        }
       }
       if (!showProgress || total > firstList.length || !firstList.length) {
         if (writeSeqRef.current === startWriteSeq) {
@@ -700,6 +715,8 @@ export function SheetTable({
     const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
     setCaptureEnabled(!coarse)
   }, [])
+
+  useEffect(() => { meRef.current = me }, [me])
 
   useEffect(() => {
     historyOpenRef.current = historyOpen
@@ -904,6 +921,23 @@ export function SheetTable({
       } catch {}
     })
 
+    // 别人正在编辑的单元格内容：实时显示在对应格子上，提交后自动消失
+    source.addEventListener('drafts', (ev: MessageEvent) => {
+      if (closed) return
+      try {
+        const payload = JSON.parse(ev.data)
+        const list = Array.isArray(payload?.drafts) ? payload.drafts : []
+        const myId = meRef.current?.id
+        const next: Record<string, string> = {}
+        list.forEach((item: any) => {
+          if (myId != null && Number(item?.updatedBy) === myId) return
+          const text = String(item?.value ?? '')
+          if (text) next[`${item.rowId}:${item.colKey}`] = text
+        })
+        setRemoteDrafts(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+      } catch {}
+    })
+
     return () => {
       closed = true
       source?.close()
@@ -1093,6 +1127,8 @@ export function SheetTable({
       const undoItem = pushUndoSnapshot(prevSnapshot)
       const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
       updateRows(nextRows)
+      // 改完的内容在当前筛选下即使不再匹配也先保留显示，避免“刚改完的行直接消失、要清筛选才找得到”
+      setPinnedIds(prev => (prev.has(row.id) ? prev : new Set(prev).add(row.id)))
       await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]), undoItem)
       // 版本冲突时自动取最新版本重试，以本次输入为准，不打断输入
       let res = await fetch(`/api/rows/${row.id}`, {
@@ -2089,6 +2125,31 @@ export function SheetTable({
     setSelectedCol(colKey)
   }
 
+  // 正在编辑的内容实时推给别人（管理员也能看到用户当前输入到哪），节流 180ms
+  function pushDraft(rowId: number, colKey: string, value: string) {
+    if (rowId <= 0) return
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null
+      void fetch(`/api/sheets/${sheetId}/drafts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rowId, colKey, value }),
+      }).catch(() => {})
+    }, 180)
+  }
+
+  // 提交/取消编辑后清掉这条草稿，别人就不会一直看到“编辑中”的旧文字
+  function clearDraft(rowId: number, colKey: string) {
+    if (draftTimerRef.current) { clearTimeout(draftTimerRef.current); draftTimerRef.current = null }
+    if (rowId <= 0) return
+    void fetch(`/api/sheets/${sheetId}/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rowId, colKey, value: '' }),
+    }).catch(() => {})
+  }
+
   function startCellEdit(row: Row, colKey: string, initial?: string) {
     if (readOnly) return
     // 空白行不预先创建记录，只在真正输入内容并提交时才新增，避免凭空多出一行
@@ -2116,6 +2177,8 @@ export function SheetTable({
     const cell = editingCell
     editingCellRef.current = null
     setEditingCell(null)
+    // 内容已经提交，清掉“编辑中”的草稿，避免别人还看到旧文字
+    clearDraft(cell.rowId, cell.colKey)
     // 编辑结束后把编辑期间缓存的远端改动补上
     window.setTimeout(flushPendingRemote, 60)
     const row = rowsRef.current.find(r => r.id === cell.rowId)
@@ -2190,13 +2253,14 @@ export function SheetTable({
 
   async function pasteFromActionMenu() {
     setActionMenu(null)
-    if (copiedRef.current) {
-      await pasteAtSelection()
-      return
-    }
     let text = ''
     try { text = await navigator.clipboard.readText() } catch {}
-    if (!text) text = prompt('请在这里粘贴要填入的内容') || ''
+    // 读不到系统剪贴板（浏览器限制权限）时，用刚才在表内复制的内容兜底
+    if (!text.trim()) {
+      const internal = copiedRef.current
+      if (internal?.rows?.length) text = internal.rows.map(row => row.join('\t')).join('\n')
+    }
+    if (!text.trim()) text = prompt('请在这里粘贴要填入的内容') || ''
     if (text) await pasteAtSelection(text)
   }
 
@@ -2388,6 +2452,10 @@ export function SheetTable({
     if (selRowIdx >= 0 && selColIdx >= 0) {
       rowStart = selRowIdx
       colStart = selColIdx
+    } else if (selRowIdx >= 0) {
+      // 只选了整行（点了行号）时从该行第一列开始粘贴，不能落到表头第一行去
+      rowStart = selRowIdx
+      colStart = 0
     } else if (rangeSel) {
       rowStart = Math.min(rangeSel.rowA, rangeSel.rowB)
       colStart = Math.min(rangeSel.colA, rangeSel.colB)
@@ -2428,6 +2496,8 @@ export function SheetTable({
     updateRows(existingRows)
     const affected = new Set<number>()
     for (const p of payload) if (p.id) affected.add(p.id)
+    // 粘贴后的行在当前筛选下也先保留显示，否则用户会以为“没粘贴上、清了筛选才出来”
+    if (affected.size) setPinnedIds(prev => new Set([...prev, ...affected]))
 
     const queue = chunk(payload, 100).map(batch => async () => {
       const res = await fetch('/api/rows/batch', {
@@ -3457,18 +3527,31 @@ export function SheetTable({
                               // 非受控输入：打字时不触发整表重渲染，单元格不会再闪烁，拼音输入法也不会被打断
                               defaultValue={editValue}
                               onBlur={commitCellEdit}
+                              onChange={e => {
+                                // 拼音组合中先不推，等选完字再同步，别人看到的就不是半截拼音
+                                if (composingRef.current) return
+                                pushDraft(r.id, c.key, e.currentTarget.value)
+                              }}
+                              onCompositionStart={() => { composingRef.current = true }}
+                              onCompositionEnd={e => {
+                                composingRef.current = false
+                                // 组合结束（选完字）立刻把完整内容同步给别人
+                                pushDraft(r.id, c.key, e.currentTarget.value)
+                              }}
                               onKeyDown={e => {
                                 // 组合中的回车是选候选词，不能当成保存
                                 if (e.nativeEvent.isComposing || composingRef.current) return
                                 // 回车保存后把焦点交回单元格输入代理，方便继续用键盘修改和移动
                                 if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); focusCellSurface() }
-                                if (e.key === 'Escape') { e.preventDefault(); editingCellRef.current = null; setEditingCell(null); focusCellSurface() }
+                                if (e.key === 'Escape') { e.preventDefault(); clearDraft(r.id, c.key); editingCellRef.current = null; setEditingCell(null); focusCellSurface() }
                               }}
                               className="w-full bg-white text-black outline-none select-text"
                             />
                           ) : (
                             <span className="block w-full truncate" data-row-id={r.id} data-col-key={c.key}>
-                              {displayValue(c.key, val)}
+                              {remoteDrafts[`${r.id}:${c.key}`] && remoteDrafts[`${r.id}:${c.key}`] !== String(val ?? '')
+                                ? <span className="text-blue-600/80">{remoteDrafts[`${r.id}:${c.key}`]}</span>
+                                : displayValue(c.key, val)}
                             </span>
                           )}
                           {captureEnabled && isCellSel && !isEditing && !isStatusCol && !readOnly && (

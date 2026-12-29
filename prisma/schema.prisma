@@ -123,6 +123,19 @@ model SheetViewState {
   updatedAt DateTime @updatedAt
 }
 
+// 单元格正在编辑中的临时内容：让其他在线的人（含管理员）实时看到“正在输入”的文字
+model SheetDraft {
+  id        Int      @id @default(autoincrement())
+  sheetId   Int
+  rowId     Int
+  colKey    String
+  value     String
+  updatedBy Int
+  updatedAt DateTime @updatedAt
+  @@unique([sheetId, rowId, colKey])
+  @@index([sheetId, updatedAt])
+}
+
 model RecordHistory {
   id        Int      @id @default(autoincrement())
   tableName String
