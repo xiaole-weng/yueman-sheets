@@ -810,11 +810,18 @@ export function SheetTable({
       if (!existing) addedIds.push(item.id)
     })
     if (!touched) return
-    if (addedIds.length) {
+    // 别人改动过的行，本机一律先“置顶显示”：即使当前有查找/筛选条件、这一行不匹配，
+    // 也要让对方正在输入/刚清空的内容立刻可见（管理员核对数据就靠这个）。
+    // 只在新出现时才更新状态，避免每 5 秒轮询重复触发重渲染（那本身就会看起来闪一下）
+    const pinIds: number[] = []
+    changed.forEach((item: any) => { const id = Number(item?.id); if (Number.isFinite(id) && id > 0) pinIds.push(id) })
+    addedIds.forEach(id => pinIds.push(id))
+    if (pinIds.length) {
       setPinnedIds(prev => {
+        let hasNew = false
         const s = new Set(prev)
-        addedIds.forEach(id => s.add(id))
-        return s
+        pinIds.forEach(id => { if (!s.has(id)) { s.add(id); hasNew = true } })
+        return hasNew ? s : prev
       })
     }
     const nextRows = orderChanged
@@ -3376,7 +3383,7 @@ export function SheetTable({
           </>
         )}
         {readOnly && <span className="rounded bg-amber-50 px-2 py-1 text-amber-700">只读</span>}
-        <span className="text-gray-500">共 {displayed.length} 行</span>
+        <span className="text-gray-500">共 {rows.filter(r => !r._blank).length} 行{displayed.length !== rows.filter(r => !r._blank).length ? `（筛选后 ${displayed.length} 行）` : ''}</span>
         {loading && <span className="text-blue-600">加载中…</span>}
       </div>
 
