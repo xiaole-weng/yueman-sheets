@@ -414,12 +414,8 @@ export function SheetTable({
   // 桌面端“输入代理”输入框：选中单元格时始终聚焦一个真实输入框，拼音从第一个字母起就在输入框里原生组合，
   // 组合结束后再把整段文字交给编辑框，彻底避免首个字母被当成普通按键提前拦截而丢失
   const captureRef = useRef<HTMLInputElement | null>(null)
-  // 最近一次真实按键时间（过滤外部软件直接注入的文字）与播种去重时间
+  // 最近一次真实按键时间（用于过滤外部软件直接注入的文字）
   const captureKeyAtRef = useRef(0)
-  const captureSeedAtRef = useRef(0)
-  // 空白行建行期间用户继续输入的文字
-  const blankPendingTextRef = useRef('')
-  const blankEditBusyRef = useRef(false)
   const [captureEnabled, setCaptureEnabled] = useState(false)
   // SSE 回调里要用到“我是谁”，用 ref 保存最新值
   const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
@@ -1021,7 +1017,7 @@ export function SheetTable({
       const historyId = res.ok ? Number(data?.id) : 0
       if (undoItem && historyId) {
         undoItem.historyId = historyId
-        undoItem.rows = []
+        // 保留 rows 快照：撤销时先在本地立刻回滚（秒响应），再让服务端同步
         saveUndoRedoToSession(sheetId, undoStackRef.current, redoStackRef.current)
       }
       return historyId || null
@@ -1179,19 +1175,18 @@ export function SheetTable({
 
   async function undo() {
     if (undoingRef.current) return
-    if (savingRef.current > 0) return alert('正在保存当前操作，请稍后重试')
     const item = undoStackRef.current[undoStackRef.current.length - 1]
     if (!item) return alert('没有可撤销的操作')
     undoingRef.current = true
     savingRef.current += 1
     const beforeOperation = rowsRef.current
     try {
+      // 先在本地立即回滚，界面秒响应；随后再让服务端同步（失败会自动重新拉取）
+      if (item.rows?.length) applySnapshot(item.rows)
       if (item.historyId) {
         await runHistoryUndo(item, 'prev')
       } else {
-        const pending = persistRowsSnapshot(item.rows)
-        applySnapshot(item.rows)
-        await pending
+        await persistRowsSnapshot(item.rows)
       }
       undoStackRef.current.pop()
       redoStackRef.current.push(item.historyId ? item : { rows: beforeOperation })
@@ -1206,19 +1201,17 @@ export function SheetTable({
 
   async function redo() {
     if (undoingRef.current) return
-    if (savingRef.current > 0) return alert('正在保存当前操作，请稍后重试')
     const item = redoStackRef.current[redoStackRef.current.length - 1]
     if (!item) return alert('没有可恢复的操作')
     undoingRef.current = true
     savingRef.current += 1
     const beforeOperation = rowsRef.current
     try {
+      if (!item.historyId && item.rows?.length) applySnapshot(item.rows)
       if (item.historyId) {
         await runHistoryUndo(item, 'next')
       } else {
-        const pending = persistRowsSnapshot(item.rows)
-        applySnapshot(item.rows)
-        await pending
+        await persistRowsSnapshot(item.rows)
       }
       redoStackRef.current.pop()
       undoStackRef.current.push(item.historyId ? item : { rows: beforeOperation })
@@ -1746,6 +1739,50 @@ export function SheetTable({
       }).then(r => r.json()).then(d => {
         if (d.row) updateRows(rowsRef.current.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
       }).catch(() => {})
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+    }
+  }
+
+  // 右键“插入今天日期”：写成固定文本（不是公式），以后日期不会变
+  async function insertTodayDate() {
+    setActionMenu(null)
+    if (readOnly) return
+    const colKey = selectedColRef.current || cols[0]?.key
+    if (!colKey) return
+    const now = new Date()
+    const text = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`
+    const targets: Row[] = []
+    if (rangeSel) {
+      const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
+      const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
+      for (let i = r1; i <= r2; i++) {
+        const row = allRows[i]
+        if (row && !row._blank) targets.push(row)
+      }
+    } else if (selectedRowRef.current != null) {
+      const row = allRows.find(item => item.id === selectedRowRef.current)
+      if (row && !row._blank) targets.push(row)
+    }
+    if (!targets.length) return
+    writeSeqRef.current += 1
+    const prev = rowsRef.current
+    const ids = new Set(targets.map(row => row.id))
+    const undoItem = pushUndoSnapshot(prev)
+    const nextRows = prev.map(row => ids.has(row.id) ? { ...row, data: { ...row.data, [colKey]: text } } : row)
+    updateRows(nextRows)
+    setPinnedIds(p => new Set([...p, ...ids]))
+    await logSheetHistory('insert-date', prev, nextRows, ids, undoItem)
+    savingRef.current += 1
+    try {
+      const payload = nextRows.filter(row => ids.has(row.id)).map(row => ({ id: row.id, data: row.data }))
+      for (const batch of chunk(payload, 100)) {
+        await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'insert-date' }),
+        })
+      }
     } finally {
       savingRef.current = Math.max(0, savingRef.current - 1)
     }
@@ -2611,49 +2648,12 @@ export function SheetTable({
     if (!text) return
     // 800ms 内没有任何按键事件 → 是外部软件/热键工具直接塞进来的文字，丢弃
     if (Date.now() - captureKeyAtRef.current > 800) { el.value = ''; return }
-    // 同一次按键会被 change/compositionend 触发两次，250ms 内只处理一次
-    if (Date.now() - captureSeedAtRef.current < 250) { el.value = ''; return }
-    captureSeedAtRef.current = Date.now()
     el.value = ''
     // 目标单元格用渲染时的 rowId/colKey，绝不用“当前选区”，避免内容写到别的格子
     const row = allRows.find(item => item.id === rowId)
     if (!row || !colKey || readOnly) return
-    if (row._blank) {
-      // 空白行：先把行真正建出来再编辑，避免临时行位置变动导致内容“跳”到下一行
-      blankPendingTextRef.current = (blankEditBusyRef.current ? blankPendingTextRef.current : '') + text
-      if (!blankEditBusyRef.current) void createRowAndEdit(row, colKey)
-      return
-    }
+    // 立刻进入编辑（不等网络），输入不卡也不闪
     startCellEdit(row, colKey, text)
-  }
-
-  // 把空白行建成真实行后再进入编辑（之后的输入、回车都写在这一行上）
-  async function createRowAndEdit(blank: Row, colKey: string) {
-    blankEditBusyRef.current = true
-    const first = blankPendingTextRef.current
-    try {
-      const data = { ...blank.data }
-      if (first) data[colKey] = first
-      const res = await fetch('/api/rows', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sheetId, data }),
-      })
-      const json = await res.json().catch(() => null)
-      const created = json?.row as Row | undefined
-      if (!created) return
-      const nextRows = [...rowsRef.current, created].sort((a, b) => a.rowIndex - b.rowIndex)
-      updateRows(nextRows)
-      setPinnedIds(prev => new Set(prev).add(created.id))
-      // 建行期间用户继续打的字也一起带上
-      const finalText = blankPendingTextRef.current || first
-      blankPendingTextRef.current = ''
-      editingCellRef.current = { rowId: created.id, colKey }
-      setEditingCell({ rowId: created.id, colKey })
-      setEditValue(finalText)
-    } finally {
-      blankEditBusyRef.current = false
-    }
   }
 
   function handleCaptureKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -2683,7 +2683,7 @@ export function SheetTable({
     if (ctrl && e.key.toLowerCase() === 'v') return
     if (ctrl && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); return }
     if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); if (!readOnly) redo(); return }
-    if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); if (!readOnly) void pasteAtSelection(); return }
+    // 不拦截其它组合键（Ctrl+S、Ctrl+D 等），让浏览器/其它软件的快捷键照常工作
     if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault()
       moveSelectedRow(e.key === 'ArrowDown' ? 1 : -1)
@@ -3627,10 +3627,9 @@ export function SheetTable({
                                 // 直接读本次粘贴事件里的最新剪贴板，并阻止冒泡到全局监听，避免重复粘贴
                                 e.stopPropagation()
                                 e.preventDefault()
-                                // 800ms 内没有真实按键 → 不是用户按 Ctrl+V，多半是外部软件热键把文字塞进来，忽略
-                                if (Date.now() - captureKeyAtRef.current > 800) return
                                 const text = e.clipboardData.getData('text/plain')
                                 if (text) void pasteAtSelection(text)
+                                else void pasteAtSelection()
                               }}
                               onCompositionStart={() => { composingRef.current = true; composingAtRef.current = Date.now(); captureKeyAtRef.current = Date.now() }}
                               onCompositionEnd={e => {
@@ -3674,6 +3673,7 @@ export function SheetTable({
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2 text-[14px]">
               <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>插入今天日期</button>}
               {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
               {!readOnly && <button className="rounded-xl bg-red-50 px-3 py-3 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除内容</button>}
               {!readOnly && <button className="rounded-xl bg-blue-600 px-3 py-3 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改内容</button>}
