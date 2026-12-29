@@ -37,12 +37,14 @@ export async function GET(req: NextRequest) {
   await requireUser()
   const sheetId = Number(req.nextUrl.searchParams.get('sheetId'))
   const offset = Number(req.nextUrl.searchParams.get('offset') || 0)
-  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 1000), 5000)
+  // 上限放宽到 2 万行：首屏一次拿完整个表，少几轮往返，打开文件更快
+  const limit = Math.min(Number(req.nextUrl.searchParams.get('limit') || 1000), 20000)
   if (!Number.isFinite(sheetId) || sheetId <= 0) return Response.json({ rows: [], total: 0 })
 
   const [rows, total] = await Promise.all([
     prisma.excelRow.findMany({
       where: { sheetId },
+      select: { id: true, rowIndex: true, data: true, version: true },
       orderBy: { rowIndex: 'asc' },
       skip: offset,
       take: limit,
@@ -52,7 +54,7 @@ export async function GET(req: NextRequest) {
 
   return Response.json({ rows, total }, {
     headers: {
-      'Cache-Control': 'private, max-age=5, stale-while-revalidate=30',
+      'Cache-Control': 'private, max-age=15, stale-while-revalidate=60',
     },
   })
 }

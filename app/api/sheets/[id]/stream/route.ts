@@ -6,7 +6,8 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 const STALE_MS = 45_000
-const TICK_MS = 400
+// 推送间隔：对方改一格约 0.12 秒即可看到（原 0.4 秒太慢）
+const TICK_MS = 120
 
 // SSE 推送：数据、在线状态、共享筛选一旦变化立即推给浏览器，替代 2 秒轮询
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         if (closed) return
         ticks += 1
         try {
-          if (ticks === 1 || ticks % 8 === 0) {
+          if (ticks === 1 || ticks % 40 === 0) {
             const now = new Date()
             await prisma.sheetPresence.upsert({
               where: { sheetId_userId: { sheetId, userId: user.id } },
@@ -58,11 +59,15 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
             })
           }
 
-          const agg = await prisma.excelRow.aggregate({
-            where: { sheetId },
-            _max: { updatedAt: true },
-            _count: { _all: true },
-          })
+          // 数据版本与共享视图一次并发取回，缩短每个 tick 的等待时间
+          const [agg, viewState] = await Promise.all([
+            prisma.excelRow.aggregate({
+              where: { sheetId },
+              _max: { updatedAt: true },
+              _count: { _all: true },
+            }),
+            prisma.sheetViewState.findUnique({ where: { sheetId } }),
+          ])
           const version = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}`
           if (version !== lastVersion) {
             const initial = lastVersion === ''
@@ -86,7 +91,6 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
             })
           }
 
-          const viewState = await prisma.sheetViewState.findUnique({ where: { sheetId } })
           if (viewState && viewState.updatedAt.getTime() !== lastViewAt) {
             lastViewAt = viewState.updatedAt.getTime()
             send('view', {

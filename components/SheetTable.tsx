@@ -113,9 +113,10 @@ function dateSortKey(v: any): number {
 
 function parseClipboardText(text: string): string[][] {
   const rows = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+  // 只去掉首尾的空行，中间的空行必须保留，否则整块粘贴时后面的内容会整体上移、写到别的行
   while (rows.length && rows[0].trim() === '') rows.shift()
   while (rows.length && rows[rows.length - 1].trim() === '') rows.pop()
-  return rows.map(r => r.split('\t')).filter(r => r.some(c => c.trim() !== ''))
+  return rows.map(r => r.split('\t'))
 }
 
 function dedupeRows(list: Row[]): Row[] {
@@ -347,8 +348,6 @@ export function SheetTable({
   const selectedColRef = useRef<string | null>(null)
   useEffect(() => { selectedRowRef.current = selectedRow }, [selectedRow])
   useEffect(() => { selectedColRef.current = selectedCol }, [selectedCol])
-  // 同一次粘贴/保存可能被容器和全局监听同时触发，用它去重
-  const lastPasteAtRef = useRef(0)
   const [editingCol, setEditingCol] = useState<string | null>(null)
   const [editingCell, setEditingCell] = useState<{ rowId: number; colKey: string } | null>(null)
   const [editValue, setEditValue] = useState('')
@@ -410,6 +409,10 @@ export function SheetTable({
   const lastLoadAtRef = useRef(0)
   // 拼音输入法组合中：此时不能改写受控值，否则首个字母会被吞掉
   const composingRef = useRef(false)
+  // 桌面端“输入代理”输入框：选中单元格时始终聚焦一个真实输入框，拼音从第一个字母起就在输入框里原生组合，
+  // 组合结束后再把整段文字交给编辑框，彻底避免首个字母被当成普通按键提前拦截而丢失
+  const captureRef = useRef<HTMLInputElement | null>(null)
+  const [captureEnabled, setCaptureEnabled] = useState(false)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
   const composingBufRef = useRef('')
   // 本机正在编辑时暂存的远端改动，编辑结束后一次性应用
@@ -478,6 +481,7 @@ export function SheetTable({
     setSelectedCol(null)
     setRangeSel(null)
     setAllSelected(false)
+    editingCellRef.current = null
     setEditingCell(null)
   }, [sheetId])
 
@@ -555,7 +559,8 @@ export function SheetTable({
         setLoading(false)
       }
       if (total > all.length) {
-        const pageSize = 5000
+        // 每次拉 8000 行，1.4 万行的表只有两轮往返，打开速度明显更快
+        const pageSize = 8000
         const offsets: number[] = []
         for (let offset = all.length; offset < total && offset < 200000; offset += pageSize) offsets.push(offset)
         const pages = await Promise.all(offsets.map(offset =>
@@ -569,11 +574,11 @@ export function SheetTable({
       }
       if (!showProgress || total > firstList.length || !firstList.length) {
         if (writeSeqRef.current === startWriteSeq) {
-          // 数据没变的行复用原对象，避免每次刷新重建整表造成闪烁
+          // 数据没变的行复用原对象，避免每次刷新重建整表造成闪烁（版本号相同即可认为内容一致）
           const prevMap = new Map(rowsRef.current.map(row => [row.id, row]))
           const merged = all.map(item => {
             const old = prevMap.get(item.id)
-            if (old && old.rowIndex === item.rowIndex && JSON.stringify(old.data) === JSON.stringify(item.data)) return old
+            if (old && old.rowIndex === item.rowIndex && old.version === item.version) return old
             return item
           })
           updateRows(merged)
@@ -689,6 +694,12 @@ export function SheetTable({
     editingRef.current = Boolean(editingCell || editingCol)
     editingCellRef.current = editingCell
   }, [editingCell, editingCol])
+
+  useEffect(() => {
+    // 触屏设备不启用输入代理：否则一选中单元格就弹出软键盘，手机端继续走长按/双击编辑
+    const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+    setCaptureEnabled(!coarse)
+  }, [])
 
   useEffect(() => {
     historyOpenRef.current = historyOpen
@@ -1065,8 +1076,7 @@ export function SheetTable({
           const undoItem = pushUndoSnapshot(prevSnapshot)
           // 只有用户还停在这一行时才更新选区；已经点了别的单元格就不要抢回来（否则会“跳到别的格”）
           if (selectedRowRef.current === row.id) {
-            setSelectedRow(data.row.id)
-            setSelectedCol(key)
+            applySelection(data.row.id, selectedColRef.current)
           }
           await logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([data.row.id]), undoItem)
           return
@@ -2061,9 +2071,28 @@ export function SheetTable({
     setSortDir('asc')
   }
 
+  // 编辑结束后把焦点交回单元格输入代理（没有代理时给回表格），下一次键入从第一个字母就进入输入框
+  function focusCellSurface() {
+    window.setTimeout(() => {
+      const capture = captureRef.current
+      if (capture) capture.focus()
+      else rootRef.current?.focus()
+    }, 0)
+  }
+
+  // 选区同时写 state 与 ref：后面所有异步回调都用 ref 判断“用户现在到底选着哪一格”，
+  // 避免保存返回时把已经点到别处的选区又抢回上一格（表现为“闪烁一下又跳回去”）
+  function applySelection(rowId: number | null, colKey: string | null) {
+    selectedRowRef.current = rowId
+    selectedColRef.current = colKey
+    setSelectedRow(rowId)
+    setSelectedCol(colKey)
+  }
+
   function startCellEdit(row: Row, colKey: string, initial?: string) {
     if (readOnly) return
     // 空白行不预先创建记录，只在真正输入内容并提交时才新增，避免凭空多出一行
+    editingCellRef.current = { rowId: row.id, colKey }
     setEditingCell({ rowId: row.id, colKey })
     setEditValue(initial ?? String(row.data[colKey] ?? ''))
   }
@@ -2078,12 +2107,14 @@ export function SheetTable({
     // 回车后紧接着的 blur 会再次触发提交，这里加锁避免同一单元格重复保存（空格行会重复建行）
     const cellSig = `${editingCell.rowId}:${editingCell.colKey}:${finalValue}`
     if (commitGuardRef.current === cellSig) {
+      editingCellRef.current = null
       setEditingCell(null)
       return
     }
     commitGuardRef.current = cellSig
     window.setTimeout(() => { if (commitGuardRef.current === cellSig) commitGuardRef.current = '' }, 600)
     const cell = editingCell
+    editingCellRef.current = null
     setEditingCell(null)
     // 编辑结束后把编辑期间缓存的远端改动补上
     window.setTimeout(flushPendingRemote, 60)
@@ -2108,9 +2139,10 @@ export function SheetTable({
   }
 
   function openActionMenu(x: number, y: number, row: Row, colKey: string | null) {
+    // 右键菜单的坐标会在打开时触发选区变化，先把正在编辑的内容提交，避免编辑框留在上一格
+    if (editingCellRef.current) commitCellEdit()
     const rowIndex = allRows.findIndex(item => item.id === row.id)
-    setSelectedRow(row.id)
-    setSelectedCol(colKey)
+    applySelection(row.id, colKey)
     setAllSelected(false)
     if (colKey) {
       const colIndex = cols.findIndex(col => col.key === colKey)
@@ -2215,7 +2247,7 @@ export function SheetTable({
         updateRows(nextRows)
         const undoItem = pushUndoSnapshot(prev)
         await logSheetHistory('edit-cell', prev, nextRows, new Set([data.row.id]), undoItem)
-        if (selectedRowRef.current === row.id) setSelectedRow(data.row.id)
+        if (selectedRowRef.current === row.id) applySelection(data.row.id, selectedColRef.current)
       } else {
         const undoItem = pushUndoSnapshot(prev)
         const nextRows = prev.map(item => item.id === row.id ? { ...item, data: nextData } : item)
@@ -2254,6 +2286,28 @@ export function SheetTable({
     }
   }
 
+  // 复制必须“立刻”生效：异步 writeText 还没写完就按 Ctrl+V 会粘出上一次的旧内容，
+  // 这里用同步的 execCommand 写剪贴板，写完再把焦点还回原来的单元格
+  function writeClipboardSync(text: string) {
+    const prev = document.activeElement as HTMLElement | null
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'
+      document.body.appendChild(ta)
+      ta.focus()
+      ta.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      if (!ok) navigator.clipboard?.writeText(text).catch(() => {})
+    } catch {
+      navigator.clipboard?.writeText(text).catch(() => {})
+    } finally {
+      if (prev && document.body.contains(prev)) prev.focus()
+    }
+  }
+
   function copySelection() {
     if (rangeSel) {
       const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
@@ -2277,7 +2331,7 @@ export function SheetTable({
       }
       const text = lines.map(l => l.join('\t')).join('\n')
       copiedRef.current = { rows: lines, styles, startRow: r1, startCol: c1 }
-      navigator.clipboard?.writeText(text).catch(() => {})
+      writeClipboardSync(text)
       return
     }
     if (selectedRow == null) return
@@ -2287,22 +2341,21 @@ export function SheetTable({
       const val = String(row.data[selectedCol] ?? '').replace(/[\r\n]+/g, ' ')
       const st = (row.data.__styles || {})[selectedCol] || {}
       copiedRef.current = { rows: [[val]], styles: [[st]], startRow: 0, startCol: 0 }
-      navigator.clipboard?.writeText(val).catch(() => {})
+      writeClipboardSync(val)
     } else {
       const cells = cols.map(c => String(row.data[c.key] ?? '').replace(/[\r\n]+/g, ' '))
       const stRow = cols.map(c => (row.data.__styles || {})[c.key] || {})
       const line = cells.join('\t').replace(/[\r\n]+$/, '')
       copiedRef.current = { rows: [cells], styles: [stRow], startRow: 0, startCol: 0 }
-      navigator.clipboard?.writeText(line).catch(() => {})
+      writeClipboardSync(line)
     }
   }
 
   async function pasteAtSelection(externalText?: string) {
     if (readOnly) return
-    // 同一次 Ctrl+V 可能被容器与全局粘贴监听各触发一次，250ms 内只执行一次，避免重复粘贴出一行
-    const nowPaste = Date.now()
-    if (nowPaste - lastPasteAtRef.current < 250) return
-    lastPasteAtRef.current = nowPaste
+    // 选区一律以 ref 为准：按钮/快捷键触发的粘贴不会用到上一帧的旧选区，不会写到别的行
+    const curRowId = selectedRowRef.current
+    const curColKey = selectedColRef.current
     let matrix: string[][] | null = null
     let styleMatrix: Array<Array<Record<string, any>>> | null = null
     if (externalText) {
@@ -2327,23 +2380,17 @@ export function SheetTable({
     if (!matrix || !matrix.length) return
     writeSeqRef.current += 1
 
-    // 以“真正选中的单元格”为准，避免粘贴写到旧选区里没被选中的格子
-    const selRowIdx = selectedRow != null ? allRows.findIndex(r => r.id === selectedRow) : -1
-    const selColIdx = selectedCol ? cols.findIndex(c => c.key === selectedCol) : -1
-    const rangeContainsSel = Boolean(rangeSel) && selRowIdx >= 0 && selColIdx >= 0 &&
-      selRowIdx >= Math.min(rangeSel!.rowA, rangeSel!.rowB) && selRowIdx <= Math.max(rangeSel!.rowA, rangeSel!.rowB) &&
-      selColIdx >= Math.min(rangeSel!.colA, rangeSel!.colB) && selColIdx <= Math.max(rangeSel!.colA, rangeSel!.colB)
+    // 粘贴永远从“当前选中的单元格”开始，不再参考可能过期的多选区域
+    const selRowIdx = curRowId != null ? allRows.findIndex(r => r.id === curRowId) : -1
+    const selColIdx = curColKey ? cols.findIndex(c => c.key === curColKey) : -1
     let rowStart = 0
     let colStart = 0
-    if (selRowIdx >= 0 && selColIdx >= 0 && (!rangeSel || !rangeContainsSel)) {
+    if (selRowIdx >= 0 && selColIdx >= 0) {
       rowStart = selRowIdx
       colStart = selColIdx
     } else if (rangeSel) {
       rowStart = Math.min(rangeSel.rowA, rangeSel.rowB)
       colStart = Math.min(rangeSel.colA, rangeSel.colB)
-    } else if (selRowIdx >= 0) {
-      rowStart = Math.max(0, selRowIdx)
-      colStart = Math.max(0, selColIdx)
     }
 
     const prev = rowsRef.current
@@ -2420,9 +2467,11 @@ export function SheetTable({
 
   // 键盘上下左右移动选中单元格（与 WPS 一致）
   function moveSelectionCell(key: string) {
-    if (selectedRow == null || !selectedCol) return
-    const rowIdx = allRows.findIndex(r => r.id === selectedRow)
-    const colIdx = cols.findIndex(c => c.key === selectedCol)
+    const rowId = selectedRowRef.current
+    const colKey = selectedColRef.current
+    if (rowId == null || !colKey) return
+    const rowIdx = allRows.findIndex(r => r.id === rowId)
+    const colIdx = cols.findIndex(c => c.key === colKey)
     if (rowIdx < 0 || colIdx < 0) return
     let targetRow = rowIdx
     let targetCol = colIdx
@@ -2433,8 +2482,7 @@ export function SheetTable({
     const nextRow = allRows[targetRow]
     const nextCol = cols[targetCol]
     if (!nextRow || !nextCol) return
-    setSelectedRow(nextRow.id)
-    setSelectedCol(nextCol.key)
+    applySelection(nextRow.id, nextCol.key)
     setRangeSel({ rowA: targetRow, rowB: targetRow, colA: targetCol, colB: targetCol })
     if (targetRow * ROW_H < scrollTop) boxRef.current?.scrollTo({ top: targetRow * ROW_H })
     else if ((targetRow + 1) * ROW_H > scrollTop + viewH) boxRef.current?.scrollTo({ top: (targetRow + 1) * ROW_H - viewH })
@@ -2459,7 +2507,7 @@ export function SheetTable({
     }
     const nextRow = allRows[targetIdx]
     if (!nextRow) return
-    setSelectedRow(nextRow.id)
+    applySelection(nextRow.id, selectedColRef.current)
     setRangeSel(null)
     if (targetIdx * ROW_H < scrollTop) boxRef.current?.scrollTo({ top: targetIdx * ROW_H })
     else if ((targetIdx + 1) * ROW_H > scrollTop + viewH) boxRef.current?.scrollTo({ top: (targetIdx + 1) * ROW_H - viewH })
@@ -2468,6 +2516,64 @@ export function SheetTable({
         const el = rootRef.current?.querySelector(`[data-row-id="${nextRow.id}"][data-col-key="${selectedCol}"]`) as HTMLElement | null
         el?.focus()
       })
+    }
+  }
+
+  // 输入代理：选中单元格后键盘输入先落在真实输入框里，拼音从第一个字母开始就能原生组合，
+  // 组合结束后再把整段文字交给单元格编辑框，避免首字母被当普通按键提前拦截而丢失
+  function seedFromCapture(el: HTMLInputElement) {
+    const text = el.value
+    if (!text) return
+    el.value = ''
+    const row = allRows.find(item => item.id === selectedRowRef.current)
+    const colKey = selectedColRef.current
+    if (!row || !colKey || readOnly) return
+    startCellEdit(row, colKey, text)
+  }
+
+  function handleCaptureKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    const native: any = e.nativeEvent
+    // 拼音组合过程中的按键一律交还输入法，绝不拦截，否则首个字母就会丢
+    if (native.isComposing || composingRef.current || e.key === 'Process' || native.keyCode === 229) return
+    const ctrl = e.ctrlKey || e.metaKey
+    const row = allRows.find(item => item.id === selectedRowRef.current)
+    const colKey = selectedColRef.current
+    if (e.key === 'Enter') {
+      // 和 WPS 一致：选中状态按回车是往下走一格，要改内容用 F2 或再次点击
+      e.preventDefault()
+      moveSelectionCell('ArrowDown')
+      return
+    }
+    if (e.key === 'F2') {
+      if (!row || !colKey) return
+      e.preventDefault()
+      startCellEdit(row, colKey)
+      return
+    }
+    if (e.key === 'Escape') { e.preventDefault(); e.currentTarget.value = ''; return }
+    if (e.key === 'Tab') { e.preventDefault(); moveSelectionCell(e.shiftKey ? 'ArrowLeft' : 'ArrowRight'); return }
+    if (ctrl && e.key.toLowerCase() === 'c') { e.preventDefault(); copySelection(); return }
+    // Ctrl+V 交给浏览器原生 paste 事件，直接读 clipboardData，永远拿最新的系统剪贴板
+    if (ctrl && e.key.toLowerCase() === 'v') return
+    if (ctrl && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); if (!readOnly) undo(); return }
+    if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); if (!readOnly) redo(); return }
+    if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); if (!readOnly) void pasteAtSelection(); return }
+    if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault()
+      moveSelectedRow(e.key === 'ArrowDown' ? 1 : -1)
+      return
+    }
+    if (!ctrl && !e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const multi = rangeSel && (rangeSel.rowA !== rangeSel.rowB || rangeSel.colA !== rangeSel.colB)
+      if (!multi) { e.preventDefault(); moveSelectionCell(e.key) }
+      return
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault()
+      if (readOnly) return
+      if (rangeSel) { void clearSelectionCells(); return }
+      if (row && colKey) void saveCell(row, colKey, '')
+      else if (row) void clearRow(row)
     }
   }
 
@@ -2921,7 +3027,7 @@ export function SheetTable({
                   <th
                     style={{ backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
                     className={`p-2 text-left cursor-pointer ${allSelected ? redWhole : ''}`}
-                    onClick={(e) => { e.stopPropagation(); setAllSelected(v => !v); setSelectedRow(null); setSelectedRows(new Set()); setSelectedCol(null); setRangeSel(null) }}
+                    onClick={(e) => { e.stopPropagation(); setAllSelected(v => !v); applySelection(null, null); setSelectedRows(new Set()); setRangeSel(null) }}
                   >#</th>
                   {cols.map((c) => {
                     const isColSel = selectedCol === c.key && selectedRow == null
@@ -2930,7 +3036,7 @@ export function SheetTable({
                         key={c.key}
                         style={{ backgroundColor: '#2563eb', color: '#fff', border: '1px solid #000' }}
                         className={`p-2 text-left relative align-top ${isColSel ? orangeBox : ''}`}
-                        onClick={() => { setSelectedCol(c.key); setSelectedRow(null); setSelectedRows(new Set()); setAllSelected(false); calcSummary(c) }}
+                        onClick={() => { applySelection(null, c.key); setSelectedRows(new Set()); setAllSelected(false); calcSummary(c) }}
                       >
                         <div className="flex items-start justify-between gap-1">
                           {editingCol === c.key ? (
@@ -3220,6 +3326,7 @@ export function SheetTable({
                       }}
                       onMouseDown={(e) => {
                         e.stopPropagation()
+                        if (editingCellRef.current) commitCellEdit()
                         if (e.ctrlKey || e.metaKey) {
                           setSelectedRows(prev => {
                             const s = new Set(prev)
@@ -3238,9 +3345,9 @@ export function SheetTable({
                           setSelectedRows(s)
                         } else {
                           setSelectedRows(new Set([r.id]))
-                          setSelectedRow(r.id)
+                          applySelection(r.id, null)
                         }
-                        setSelectedCol(null)
+                        if (e.ctrlKey || e.metaKey || e.shiftKey) { selectedColRef.current = null; setSelectedCol(null) }
                         setRangeSel(null)
                         setAllSelected(false)
                         rootRef.current?.focus()
@@ -3291,17 +3398,24 @@ export function SheetTable({
                               setRangeSel({ rowA: curRowIdx, rowB: globalRowIdx, colA: curColIdx, colB: ci })
                               return
                             }
+                            // 点到别的单元格时先把正在编辑的内容提交掉，避免编辑框残留、提交后又把选区拉回去
+                            if (editingCellRef.current &&
+                              (editingCellRef.current.rowId !== r.id || editingCellRef.current.colKey !== c.key)) {
+                              commitCellEdit()
+                            }
                             draggingRef.current = true
                             draggingStartRef.current = { row: globalRowIdx, col: ci }
                             didDragRef.current = false
                             // 记录点击前该单元格是否已被选中，用于“再次点击进入编辑”
                             clickedSelectedRef.current = selectedRow === r.id && selectedCol === c.key
                             document.body.style.userSelect = 'none'
-                            setSelectedRow(r.id)
-                            setSelectedCol(c.key)
+                            applySelection(r.id, c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
                             setAllSelected(false)
-                            rootRef.current?.focus()
+                            // 选中后焦点落到单元格上的输入代理，键入的第一个字母（含拼音）直接进输入框
+                            const capture = captureRef.current
+                            if (capture) capture.focus()
+                            else rootRef.current?.focus()
                           }}
                           onMouseEnter={() => {
                             if (!draggingRef.current || !draggingStartRef.current) return
@@ -3346,9 +3460,9 @@ export function SheetTable({
                               onKeyDown={e => {
                                 // 组合中的回车是选候选词，不能当成保存
                                 if (e.nativeEvent.isComposing || composingRef.current) return
-                                // 回车保存后把焦点交回表格，方便继续用方向键移动
-                                if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); rootRef.current?.focus() }
-                                if (e.key === 'Escape') { e.preventDefault(); setEditingCell(null); rootRef.current?.focus() }
+                                // 回车保存后把焦点交回单元格输入代理，方便继续用键盘修改和移动
+                                if (e.key === 'Enter') { e.preventDefault(); commitCellEdit(); focusCellSurface() }
+                                if (e.key === 'Escape') { e.preventDefault(); editingCellRef.current = null; setEditingCell(null); focusCellSurface() }
                               }}
                               className="w-full bg-white text-black outline-none select-text"
                             />
@@ -3356,6 +3470,39 @@ export function SheetTable({
                             <span className="block w-full truncate" data-row-id={r.id} data-col-key={c.key}>
                               {displayValue(c.key, val)}
                             </span>
+                          )}
+                          {captureEnabled && isCellSel && !isEditing && !isStatusCol && !readOnly && (
+                            // 覆盖在选中单元格上的真实输入框（透明）：拼音在这里从第一个字母起原生组合，
+                            // 组合结束后把整段文字交给编辑框，首个字母不会再被吞
+                            <input
+                              ref={captureRef}
+                              data-capture="1"
+                              autoFocus
+                              autoComplete="off"
+                              spellCheck={false}
+                              aria-label="单元格输入"
+                              className="absolute inset-0 h-full w-full cursor-default overflow-hidden bg-transparent text-transparent caret-transparent outline-none"
+                              style={{ opacity: 0 }}
+                              onKeyDown={handleCaptureKeyDown}
+                              onPaste={e => {
+                                // 直接读本次粘贴事件里的最新剪贴板，并阻止冒泡到全局监听，避免重复粘贴
+                                e.stopPropagation()
+                                e.preventDefault()
+                                const text = e.clipboardData.getData('text/plain')
+                                if (text) void pasteAtSelection(text)
+                              }}
+                              onCompositionStart={() => { composingRef.current = true }}
+                              onCompositionEnd={e => {
+                                composingRef.current = false
+                                const el = e.currentTarget
+                                // change 事件紧随其后，这里等一拍兜底，输入法不触发 change 时也不会丢字
+                                window.setTimeout(() => { if (el.value) seedFromCapture(el) }, 0)
+                              }}
+                              onChange={e => {
+                                if (composingRef.current || (e.nativeEvent as any).isComposing) return
+                                seedFromCapture(e.currentTarget)
+                              }}
+                            />
                           )}
                         </td>
                       )
