@@ -39,14 +39,23 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     },
   })
 
-  // 单元格级保存：只把这一格合并进数据库里的最新内容。
-  // 同一行快速连续编辑多个格子时，如果各自提交整行快照，先到的请求会把后改的格子覆盖掉，
-  // 表现为“有的单元格有内容、有的没保存”，所以这里按格子合并、不做整行覆盖。
+  // 单元格级保存：在数据库里原子地把这一格并进最新内容（jsonb 合并）。
+  // 以前是“先读整行出来，再整体写回”：同一行连续改多个格子时（网络/数据库慢的时候几乎必然并发），
+  // 后一次请求拿着自己读到的旧快照覆盖回去，把前一次刚写好的格子抹掉——
+  // 表现就是“一个一个慢慢填，过一会儿内容自己没了；手速快就闪一下没了”。
+  // 放到 SQL 里做 data || patch，每次更新只动这一格，并发也不会互相覆盖。
   if (typeof colKey === 'string' && colKey) {
-    const merged = { ...((old.data as any) || {}), [colKey]: value }
-    const row = await prisma.excelRow.update({
+    const patch = JSON.stringify({ [colKey]: value })
+    await prisma.$executeRaw`
+      UPDATE "ExcelRow"
+      SET data = (COALESCE(data::jsonb, '{}'::jsonb) || ${patch}::jsonb)::json,
+          version = version + 1,
+          "updatedAt" = NOW()
+      WHERE id = ${id}
+    `
+    const row = await prisma.excelRow.findUnique({
       where: { id },
-      data: { data: merged, version: old.version + 1 },
+      select: { id: true, rowIndex: true, data: true, version: true },
     })
     return Response.json({ row })
   }

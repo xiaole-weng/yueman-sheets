@@ -469,6 +469,9 @@ export function SheetTable({
   const undoStackRef = useRef<UndoItem[]>(undoCache.get(sheetId) || [])
   const redoStackRef = useRef<UndoItem[]>(redoCache.get(sheetId) || [])
   const rowsRef = useRef<Row[]>([])
+  // 本机已改、服务端还没确认的格子：行号 → (列 → 值)。
+  // 实时同步推来整行数据时用它兜底，避免把刚输入、还在保存中的格子覆盖掉
+  const pendingCellsRef = useRef(new Map<number, Map<string, any>>())
   const copiedRef = useRef<{ rows: string[][]; styles: Array<Array<Record<string, any>>>; startRow: number; startCol: number } | null>(null)
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
@@ -782,12 +785,21 @@ export function SheetTable({
     const addedIds: number[] = []
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
     let orderChanged = false
-    changed.forEach(item => {
+    changed.forEach(rawItem => {
+      let item: any = rawItem
       // 正在编辑的行先不覆盖，避免输入被远端数据冲掉
       if (editingCellRef.current?.rowId === item.id) return
       touched = true
       let replacedRenderKey: number | undefined
       const existing = byId.get(item.id)
+      // 本地刚改、还没落库的格子：远端推来的整行数据里没有它，直接覆盖会把刚输入的内容抹掉（闪一下/慢慢消失）。
+      // 这里把这些格子叠加回去，等服务端那次保存返回后自然一致
+      const pendingCells = pendingCellsRef.current.get(item.id)
+      if (pendingCells && pendingCells.size) {
+        const mergedData: any = { ...(item.data || {}) }
+        pendingCells.forEach((v, k) => { mergedData[k] = v })
+        item = { ...item, data: mergedData }
+      }
       // 本地版本更新时忽略（避免旧数据把刚编辑的内容盖回去）；版本相同但内容确实变了（批量保存/填色）则要更新
       if (existing) {
         if (existing.version > item.version) return
@@ -1187,6 +1199,10 @@ export function SheetTable({
       next.data = { ...next.data, __deleted: true }
     }
     savingRef.current += 1
+    // 记录“这一格正在保存”，供 applyChangedRows 兜底（见那里的说明）
+    let pendingRowId: number | null = null
+    let pendingColKey = ''
+    let pendingValue: any = ''
     try {
       if (row._blank) {
         if (value === '' || value == null) return
@@ -1286,6 +1302,15 @@ export function SheetTable({
       setPinnedIds(prev => (prev.has(row.id) ? prev : new Set(prev).add(row.id)))
       // 记录历史不阻塞保存：慢的时候一次要好几秒，会拖慢连续录入
       void logSheetHistory('edit-cell', prevSnapshot, nextRows, new Set([row.id]), undoItem)
+      // 记录这一格处于“保存中”，实时同步推来的整行数据要把它叠加回来，不能把它盖掉
+      {
+        const pm = pendingCellsRef.current.get(row.id) || new Map<string, any>()
+        pm.set(key, next.data[key])
+        pendingCellsRef.current.set(row.id, pm)
+        pendingRowId = row.id
+        pendingColKey = key
+        pendingValue = next.data[key]
+      }
       // 只提交“这一格”的改动（colKey/value），由服务端合并到最新行数据里。
       // 之前提交整行的旧快照，同一行连续快速编辑多个单元格时，先发的请求会把后改的格子覆盖掉，
       // 表现为“有的单元格有内容、有的没保存”。
@@ -1326,6 +1351,14 @@ export function SheetTable({
       alert(e?.message || '保存失败，请重试')
     } finally {
       savingRef.current = Math.max(0, savingRef.current - 1)
+      // 保存流程结束（成功或失败）解除“保存中”标记；期间若同一格又被改过，保留新的标记
+      if (pendingRowId != null) {
+        const pm = pendingCellsRef.current.get(pendingRowId)
+        if (pm && pm.get(pendingColKey) === pendingValue) {
+          pm.delete(pendingColKey)
+          if (!pm.size) pendingCellsRef.current.delete(pendingRowId)
+        }
+      }
     }
   }
 
