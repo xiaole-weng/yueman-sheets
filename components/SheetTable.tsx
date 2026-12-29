@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 type Col = { key: string; label: string; width?: number }
-type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean; _temp?: boolean }
+type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean; _temp?: boolean; _renderKey?: number }
 type UndoItem = { rows: Row[]; historyId?: number }
 type FilterState = {
   query: string
@@ -776,6 +776,7 @@ export function SheetTable({
       // 正在编辑的行先不覆盖，避免输入被远端数据冲掉
       if (editingCellRef.current?.rowId === item.id) return
       touched = true
+      let replacedRenderKey: number | undefined
       const existing = byId.get(item.id)
       // 本地版本更新时忽略（避免旧数据把刚编辑的内容盖回去）；版本相同但内容确实变了（批量保存/填色）则要更新
       if (existing) {
@@ -787,12 +788,17 @@ export function SheetTable({
       // 这里直接用服务端的真实行替换掉它，否则同一行会短暂显示两次（看着像重复粘贴再闪掉）
       if (!existing) {
         for (const [tempId, tempRow] of byId) {
-          if (tempId < 0 && tempRow.rowIndex === item.rowIndex) { byId.delete(tempId); break }
+          if (tempId < 0 && tempRow.rowIndex === item.rowIndex) {
+            // 沿用临时行的渲染 key，让这一行原地替换（不重建 DOM，不闪）
+            replacedRenderKey = tempRow._renderKey ?? tempId
+            byId.delete(tempId)
+            break
+          }
         }
       }
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
-        : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version })
+        : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version, _renderKey: replacedRenderKey })
     })
     if (!touched) return
     const nextRows = orderChanged
@@ -1142,10 +1148,11 @@ export function SheetTable({
           })
           const data: any = await res.json().catch(() => ({}))
           if (!res.ok || !data.row) throw new Error(data?.error || '新增内容保存失败')
-          // 落在原来的位置：临时行就地在同一位置换成真实行，虚拟空白行则按 rowIndex 插入
+          // 落在原来的位置：临时行就地在同一位置换成真实行（沿用渲染 key，不重建该行、不闪烁）
+          const realRow: Row = { ...data.row, _renderKey: row._renderKey ?? row.id }
           const base = inList
-            ? rowsRef.current.map(r => r.id === row.id ? data.row : r)
-            : [...rowsRef.current, data.row]
+            ? rowsRef.current.map(r => r.id === row.id ? realRow : r)
+            : [...rowsRef.current, realRow]
           const nextRows = base.some(r => r.id === data.row.id) ? base : [...base, data.row]
           nextRows.sort((a, b) => a.rowIndex - b.rowIndex)
           updateRows(nextRows)
@@ -1466,6 +1473,10 @@ export function SheetTable({
     }
     return list
   }, [rows, filterSig, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir, pinnedIds])
+
+  // 始终保存“当前筛选结果”的行数，滚动到“最后一行有内容”的位置时要用
+  const displayedCountRef = useRef(0)
+  displayedCountRef.current = displayed.length
 
   // 用户主动改变筛选条件后，取消临时保留显示
   useEffect(() => {
@@ -2195,18 +2206,21 @@ export function SheetTable({
     })
   }
 
-  // 查找/筛选后把视图直接滚到最后一行（也就是最后一条结果），和用户预期一致
+  // 查找/筛选后把视图滚到“最后一行有内容的行”（不是滚到最底下的空白行）
   function scrollViewToLast() {
     const toLast = () => {
       const el = boxRef.current
       if (!el) return
       const max = Math.max(0, el.scrollHeight - el.clientHeight)
-      el.scrollTop = max
-      setScrollTop(max)
+      // 表头高 40，内容行数 × 行高 = 内容底部位置；让内容底部对齐可视区底部
+      const contentBottom = 40 + displayedCountRef.current * ROW_H
+      const target = Math.max(0, Math.min(max, contentBottom - el.clientHeight))
+      el.scrollTop = target
+      setScrollTop(target)
     }
     toLast()
     requestAnimationFrame(toLast)
-    // 结果行数变化后浏览器可能又把位置调整一次，这里补两次，确保停在最后一行
+    // 结果行数变化后浏览器可能又调整一次位置，这里补两次
     window.setTimeout(toLast, 90)
     window.setTimeout(toLast, 300)
   }
@@ -2271,7 +2285,6 @@ export function SheetTable({
 
   // 正在编辑的内容实时推给别人（管理员也能看到用户当前输入到哪），节流 100ms
   function pushDraft(rowId: number, colKey: string, value: string, immediate = false) {
-    if (rowId <= 0) return
     const send = () => {
       void fetch(`/api/sheets/${sheetId}/drafts`, {
         method: 'POST',
@@ -2298,19 +2311,21 @@ export function SheetTable({
     const { rowId, colKey } = editingCell
     const timer = setInterval(() => {
       if (editingCellRef.current?.rowId !== rowId) return
+      const row = rowsRef.current.find(r => r.id === rowId)
+      if (!row) return
       const el = rootRef.current?.querySelector(
         `input[data-row-id="${rowId}"][data-col-key="${colKey}"]`,
       ) as HTMLInputElement | null
       const value = el?.value ?? ''
       if (!value || value === lastSentDraftRef.current) return
       lastSentDraftRef.current = value
-      pushDraft(rowId, colKey, value, true)
+      pushDraft(draftRowId(row), colKey, value, true)
     }, 700)
     return () => clearInterval(timer)
   }, [editingCell, sheetId])
 
   // 空白行变成临时行后输入框是新节点：渲染完把刚输入的字补回去，避免“首字被吃掉”
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pending = pendingInputRef.current
     if (!pending) return
     pendingInputRef.current = null
@@ -2332,13 +2347,23 @@ export function SheetTable({
   }, [editingCell])
 
   // 提交/取消编辑后清掉这条草稿，别人就不会一直看到“编辑中”的旧文字
+  // “编辑中内容”同步用的行标识：真实行用 id；还没建行的空白行用行号换算出负数，
+  // 别人的空白行按同样的行号就能对上，所以新加的行边打字也能实时看到
+  function draftRowId(row: { id: number; rowIndex: number }) {
+    return row.id > 0 ? row.id : -(1000 + row.rowIndex)
+  }
+
+  function draftKeyOf(row: { id: number; rowIndex: number }, colKey: string) {
+    return `${draftRowId(row)}:${colKey}`
+  }
+
   function clearDraft(rowId: number, colKey: string) {
     if (draftTimerRef.current) { clearTimeout(draftTimerRef.current); draftTimerRef.current = null }
-    if (rowId <= 0) return
+    const row = rowsRef.current.find(r => r.id === rowId)
     void fetch(`/api/sheets/${sheetId}/drafts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rowId, colKey, value: '' }),
+      body: JSON.stringify({ rowId: row ? draftRowId(row) : rowId, colKey, value: '' }),
     }).catch(() => {})
   }
 
@@ -2355,7 +2380,9 @@ export function SheetTable({
         version: 0,
         _blank: true,
         _temp: true,
+        _renderKey: undefined,
       }
+      tempRow._renderKey = tempRow.id
       updateRows([...rowsRef.current, tempRow].sort((a, b) => a.rowIndex - b.rowIndex))
       setPinnedIds(prev => {
         const s = new Set(prev)
@@ -2860,7 +2887,7 @@ export function SheetTable({
   function handleEditorChange(e: React.ChangeEvent<HTMLInputElement>, row: Row, colKey: string) {
     if ((e.nativeEvent as any).isComposing || composingRef.current) return
     lastSentDraftRef.current = e.currentTarget.value
-    pushDraft(row.id, colKey, e.currentTarget.value)
+    pushDraft(draftRowId(row), colKey, e.currentTarget.value)
   }
 
   function handleEditorKeyDown(e: React.KeyboardEvent<HTMLInputElement>, row: Row, colKey: string) {
@@ -3670,7 +3697,7 @@ export function SheetTable({
                 const isMultiSel = selectedRows.has(r.id)
                 const globalRowIdx = start + i
                 return (
-                  <tr key={r.id} style={{ ...rowStyle(r), height: ROW_H }}>
+                  <tr key={r._renderKey ?? r.id} style={{ ...rowStyle(r), height: ROW_H }}>
                     <td
                       tabIndex={0}
                       onTouchStart={e => startLongPress(e, r, null)}
@@ -3809,8 +3836,8 @@ export function SheetTable({
                             {/* 文字与输入框共用同一个单元格：编辑时文字隐身、由同一个输入框显示内容，
                                 进入编辑不重建 DOM，输入时不会闪；非编辑时输入框透明，作为输入代理 */}
                             <span className={`block w-full truncate ${isEditing ? 'invisible' : ''}`} data-row-id={r.id} data-col-key={c.key}>
-                              {!isEditing && remoteDrafts[`${r.id}:${c.key}`] && remoteDrafts[`${r.id}:${c.key}`] !== String(val ?? '')
-                                ? <span className="text-blue-600/80">{remoteDrafts[`${r.id}:${c.key}`]}</span>
+                              {!isEditing && remoteDrafts[draftKeyOf(r, c.key)] && remoteDrafts[draftKeyOf(r, c.key)] !== String(val ?? '')
+                                ? <span className="text-blue-600/80">{remoteDrafts[draftKeyOf(r, c.key)]}</span>
                                 : displayValue(c.key, val)}
                             </span>
                             {(isEditing || (captureEnabled && isCellSel && !readOnly)) && (
@@ -3842,7 +3869,7 @@ export function SheetTable({
                                   if (isEditing) {
                                     // 组合结束（选完字）立刻把完整内容同步给别人
                                     lastSentDraftRef.current = el.value
-                                    pushDraft(r.id, c.key, el.value)
+                                    pushDraft(draftRowId(r), c.key, el.value)
                                   } else {
                                     // change 事件紧随其后，这里等一拍兜底，输入法不触发 change 时也不会丢字
                                     window.setTimeout(() => { if (el.value) seedFromCapture(el, r.id, c.key) }, 0)

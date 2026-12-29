@@ -45,6 +45,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       }
 
       let lastRowChangeAt = 0
+      let lastHistoryId = 0
       let lastViewAt = 0
       let lastDraftSig = ''
       let rowCount = -1
@@ -106,6 +107,22 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
                 changes,
                 changesTruncated: changes.length >= 3000,
               })
+
+              // 撤销/重做是批量回滚，个别端可能因为版本号判断没跟上，这里让所有端重新拉一次数据
+              try {
+                const hist = await prisma.recordHistory.findFirst({
+                  where: { tableName: 'ExcelSheet', recordId: sheetId },
+                  orderBy: { id: 'desc' },
+                  select: { id: true, reason: true },
+                })
+                if (hist) {
+                  if (lastHistoryId && hist.id !== lastHistoryId
+                    && (hist.reason === 'undo' || hist.reason === 'redo' || hist.reason === 'restore')) {
+                    send('rows', { initial: true, changes: [], changesTruncated: false })
+                  }
+                  lastHistoryId = hist.id
+                }
+              } catch {}
             }
           } catch {}
 

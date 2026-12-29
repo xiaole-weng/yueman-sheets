@@ -15,7 +15,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const rowId = Number(body?.rowId)
   const colKey = String(body?.colKey || '')
   const value = String(body?.value ?? '')
-  if (!Number.isInteger(rowId) || rowId <= 0 || !colKey) return Response.json({ error: '参数错误' }, { status: 400 })
+  // rowId 允许负数：还没建行的空白行用 -(1000+行号) 表示，别人按行号对上就能实时看到输入内容
+  if (!Number.isInteger(rowId) || rowId === 0 || !colKey) return Response.json({ error: '参数错误' }, { status: 400 })
 
   if (!value) {
     await prisma.sheetDraft.deleteMany({ where: { sheetId, rowId, colKey } })
