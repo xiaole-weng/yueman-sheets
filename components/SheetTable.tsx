@@ -1174,6 +1174,14 @@ export function SheetTable({
     const label = cols.find(c => c.key === key)?.label || ''
     if (/日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(label)) value = normalizeDateInput(value)
     const prevSnapshot = rowsRef.current
+    // 正在编辑的这行立刻置顶显示：否则在有筛选条件时，改完的内容可能因为不匹配筛选而从视图里消失
+    // 再被“置顶”拉回来，视觉上就是文字先变空再出现
+    setPinnedIds(prev => {
+      if (prev.has(row.id)) return prev
+      const s = new Set(prev)
+      s.add(row.id)
+      return s
+    })
     const next = { ...row, data: { ...row.data, [key]: value } }
     // 清空最后一个单元格后整行已无内容，直接删除该行，不保留空行号
     if (String(value ?? '').trim() === '' && cols.every(c => String(next.data[c.key] ?? '').trim() === '')) {
