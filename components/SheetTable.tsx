@@ -1468,6 +1468,9 @@ export function SheetTable({
   // 统一筛选判定；skipKey 用于“该列自身筛选不参与”的场景
   function passesFilters(r: Row, skipKey?: string) {
     if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
+    // 正在录入的空白行（临时行）不参与筛选：它由下面的空白区按行号占坑显示，
+    // 放进筛选结果里会让这一行从点击的位置“跳”到筛选结果末尾
+    if (r._temp) return false
     if (query && !cols.some(c => String(r.data[c.key] ?? '').toLowerCase().includes(query.toLowerCase()))) return false
     for (const [k, text] of Object.entries(filterQuery)) {
       if (k === skipKey) continue
@@ -1595,7 +1598,7 @@ export function SheetTable({
     if (editingRowId != null && !list.some(r => r.id === editingRowId)) {
       const editingRow = rows.find(r => r.id === editingRowId)
       // 已删除的行不能再因为“正在编辑”被塞回列表
-      if (editingRow && !editingRow.data.__deleted && !editingRow.data.__summary && !editingRow.data.__empty) {
+      if (editingRow && !editingRow._temp && !editingRow.data.__deleted && !editingRow.data.__summary && !editingRow.data.__empty) {
         // 按它在原表中的位置插回去，不要挪到表格最上面，否则编辑时行会跳来跳去
         let insertAt = list.length
         if (!sortCol) {
@@ -1621,14 +1624,18 @@ export function SheetTable({
   }, [query, filters, colorBg, colorFont, condText, condMode, sortCol, sortDir])
 
   const blankRows: Row[] = useMemo(() => {
-    // 空白行的行号接着“真实最后一行”往后排，建行时按这个行号落库，内容就不会跑到别的行
-    const base = rows.reduce((m, r) => (r.rowIndex > m ? r.rowIndex : m), 0)
+    // 空白行的行号接着“真实最后一行”往后排，建行时按这个行号落库，内容就不会跑到别的行。
+    // 正在录入的临时行按行号“占坑”，直接在原来点的那一行里编辑，不会跳到别的行
+    const base = rows.reduce((m, r) => (r._temp ? m : (r.rowIndex > m ? r.rowIndex : m)), 0)
     return Array.from({ length: BLANK_COUNT }).map((_, i) => {
+      const slot = base + i + 1
+      const temp = rows.find(r => r._temp && r.rowIndex === slot)
+      if (temp) return temp
       const id = -(i + 1)
       const pending = pendingBlank[id]
       return {
         id,
-        rowIndex: base + i + 1,
+        rowIndex: slot,
         data: { ...Object.fromEntries(cols.map(c => [c.key, ''])), ...(pending || {}) },
         version: 0,
         _blank: true,
@@ -1775,7 +1782,7 @@ export function SheetTable({
     let overdueMonth = 0
 
     // 统计口径固定：不管表格当前怎么筛选/查找，都按整表所有数据行统计
-    const allDataRows = rows.filter(r => !r.data.__deleted && !r.data.__summary && !r.data.__empty)
+    const allDataRows = rows.filter(r => !r._temp && !r.data.__deleted && !r.data.__summary && !r.data.__empty)
 
     allDataRows.forEach(row => {
       if (principalCol && plainCell(row, principalCol.key)) {

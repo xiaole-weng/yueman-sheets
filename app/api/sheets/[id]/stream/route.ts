@@ -95,13 +95,15 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
               // 首次连上：只记下时间点，数据由 initial 事件触发客户端全量拉取
               lastRowChangeAt = newestAt
             } else if (newestAt > lastRowChangeAt) {
-              lastRowChangeAt = newestAt
+              // 先查、查成功再把游标推进：以前是先推进再查，查库偶发超时（这台库经常要好几秒）
+              // 就会把这一次的改动永久跳过，别人那边表现为“实时同步没生效”
               const changes = await prisma.excelRow.findMany({
                 where: { sheetId, updatedAt: { gte: new Date(newestAt - 3000) } },
                 select: { id: true, rowIndex: true, data: true, version: true },
                 orderBy: { rowIndex: 'asc' },
                 take: 3000,
               })
+              lastRowChangeAt = newestAt
               send('rows', {
                 initial: false,
                 changes,

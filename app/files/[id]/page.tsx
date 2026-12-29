@@ -166,6 +166,19 @@ export default function FileDetailPage() {
         </span>
       ))}
       <button onClick={addPage} className="px-3 py-1.5 rounded-lg text-[14px] border border-slate-300 bg-white">+ 新增页面</button>
+      <button
+        type="button"
+        onClick={() => {
+          // 带上表格当前的筛选/排序条件，导出结果和网页看到的一致
+          let qs = ''
+          try {
+            const sheetId = file.sheets?.[0]?.id
+            qs = (sheetId && sessionStorage.getItem(`sheet_export_qs_${sheetId}`)) || ''
+          } catch {}
+          window.location.href = `/api/export/${id}${qs ? `?${qs}` : ''}`
+        }}
+        className="ml-auto rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-1.5 text-[14px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100"
+      >导出 Excel</button>
     </div>
   )
 
@@ -178,21 +191,6 @@ export default function FileDetailPage() {
         </span>
       </div>
 
-      <div className="flex items-center justify-end rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <button
-          type="button"
-          onClick={() => {
-            // 带上表格当前的筛选/排序条件，导出结果和网页上看到的一致
-            let qs = ''
-            try {
-              const sheetId = file.sheets?.[0]?.id
-              qs = (sheetId && sessionStorage.getItem(`sheet_export_qs_${sheetId}`)) || ''
-            } catch {}
-            window.location.href = `/api/export/${id}${qs ? `?${qs}` : ''}`
-          }}
-          className="ml-4 shrink-0 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-[14px] font-medium text-blue-700 transition hover:border-blue-400 hover:bg-blue-100"
-        >导出 Excel</button>
-      </div>
 
       {file.parseStatus === 'parsing' && <div className="text-sm text-blue-600">正在解析…</div>}
       {file.parseStatus === 'done' && <div className="text-sm text-green-600">解析完成</div>}
