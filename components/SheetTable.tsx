@@ -610,11 +610,12 @@ export function SheetTable({
         setLoading(false)
       }
       if (total > all.length) {
-        // 每次拉 8000 行、每轮并发 4 个请求，按 total 一直取到完整为止（表会持续变大，不设行数死上限）
+        // 每次拉 8000 行、每轮并发 2 个请求（原为 4：多人同时打开/刷新大表时瞬时压力过大，
+        // 6 个请求同时打到数据库容易把连接池占满，导致这一波所有人一起变慢）
         const pageSize = 8000
         while (all.length < total) {
           const offsets: number[] = []
-          for (let i = 0; i < 4; i++) {
+          for (let i = 0; i < 2; i++) {
             const offset = all.length + i * pageSize
             if (offset < total) offsets.push(offset)
           }
@@ -1160,6 +1161,41 @@ export function SheetTable({
     return item
   }
 
+  // 单格编辑的历史写入合并缓冲：连续敲格子时每 2 秒合并成一条历史。
+  // 原来每保存一个格子都要插入一条整行 JSON 快照，多人同时编辑时这是最主要的写放大来源。
+  const pendingHistoryRef = useRef<{ changes: Map<number, any>; timer: number | null }>({
+    changes: new Map(),
+    timer: null,
+  })
+
+  function queueEditHistory(changes: any[]) {
+    const buf = pendingHistoryRef.current
+    for (const c of changes) {
+      const old = buf.changes.get(c.id)
+      // 同一行连续编辑：保留最早的 prevData + 最新的 nextData，撤销一次能回到这串编辑之前
+      buf.changes.set(c.id, old ? { ...c, prevData: old.prevData } : c)
+    }
+    if (buf.timer != null) return
+    buf.timer = window.setTimeout(() => {
+      buf.timer = null
+      const list = Array.from(buf.changes.values())
+      buf.changes.clear()
+      // 改完又改回原样的行不产生无意义历史
+      const real = list.filter(c => JSON.stringify(c.prevData) !== JSON.stringify(c.nextData))
+      if (!real.length) return
+      void fetch('/api/history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tableName: 'ExcelSheet',
+          recordId: sheetId,
+          reason: 'edit-cell',
+          snapshot: { changes: real },
+        }),
+      }).catch(() => {})
+    }, 2000)
+  }
+
   async function logSheetHistory(reason: string, prev: Row[], next: Row[], onlyIds?: Set<number>, undoItem?: UndoItem) {
     savingRef.current += 1
     try {
@@ -1169,6 +1205,11 @@ export function SheetTable({
         .map(r => ({ id: r.id, rowIndex: r.rowIndex, prevData: prevMap.get(r.id) ?? null, nextData: r.data }))
         .filter(c => JSON.stringify(c.prevData) !== JSON.stringify(c.nextData))
       if (!changes.length) return null
+      // 单格编辑走合并缓冲：不产生 historyId，撤销时仍用本地快照即时回滚（行为不变，只是少写库）
+      if (reason === 'edit-cell') {
+        queueEditHistory(changes)
+        return null
+      }
       const res = await fetch('/api/history', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
