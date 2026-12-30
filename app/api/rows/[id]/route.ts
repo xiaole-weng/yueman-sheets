@@ -27,7 +27,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   }
 
   const body: any = await req.json().catch(() => ({}))
-  const { data, version, colKey, value } = body || {}
+  const { data, colKey, value } = body || {}
 
   // 单元格级保存不再每次写一条“整行快照”历史：那是一次额外的插入 + 大 JSON 写入，
   // 是每次敲格子都变慢的主要原因。整行更新/删除仍照常记录历史。
@@ -57,10 +57,10 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     },
   })
 
-  if (version !== old.version) {
-    return Response.json({ error: '冲突' }, { status: 409 })
-  }
-
+  // 整行写入不再因“版本号不一致”直接拒绝：这个表只有所有者本人能编辑，
+  // 之前的“冲突 409”全部来自本机乐观版本号与服务端短暂不同步，
+  // 拒绝后客户端又没有兜底，结果就是“用户已清除/已改，服务端还是旧内容，管理员一直看到老数据”。
+  // 这里以最后一次写入为准，版本号只做自增。
   const row = await prisma.excelRow.update({
     where: { id },
     data: { data, version: old.version + 1 },

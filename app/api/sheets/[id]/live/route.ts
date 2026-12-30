@@ -29,18 +29,19 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
   await prisma.sheetPresence.deleteMany({ where: { sheetId, lastSeen: { lt: cutoff } } })
 
-  const [viewers, agg, viewState, latestHistory] = await Promise.all([
+  const [viewers, newest, rowTotal, viewState, latestHistory] = await Promise.all([
     prisma.sheetPresence.findMany({
       where: { sheetId, lastSeen: { gte: cutoff } },
       select: { userId: true, username: true, role: true },
       orderBy: { lastSeen: 'desc' },
     }),
-    prisma.excelRow.aggregate({
+    // 只取最新一行的更新时间：走 (sheetId, updatedAt) 索引，不再做 _sum(version) 这种全表扫描
+    prisma.excelRow.findFirst({
       where: { sheetId },
-      _max: { updatedAt: true },
-      _sum: { version: true },
-      _count: { _all: true },
+      orderBy: { updatedAt: 'desc' },
+      select: { updatedAt: true },
     }),
+    prisma.excelRow.count({ where: { sheetId } }),
     prisma.sheetViewState.findUnique({ where: { sheetId } }),
     prisma.recordHistory.findFirst({
       where: { tableName: 'ExcelSheet', recordId: sheetId },
@@ -49,14 +50,19 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }),
   ])
 
-  // 增量同步：取最近 30 秒内变化的行（覆盖两次轮询的间隔）。不用“上次游标”，
-  // 机器间时钟有偏差也不会漏行，重复的行由前端按版本号忽略
+  const newestAt = newest?.updatedAt ? newest.updatedAt.getTime() : 0
+
+  // 增量同步：客户端带上上次拿到的更新时间点。库里没有更新的行时直接跳过取内容，
+  // 这样没人改动的时候每次轮询只有一条索引查询，不会把数据库占满、拖慢别人正在收的推送
+  const sinceParam = req.nextUrl.searchParams.get('since') || ''
+  const sinceMs = sinceParam ? Date.parse(sinceParam) : NaN
   let changes: any[] = []
   let changesTruncated = false
-  {
+  if (!Number.isFinite(sinceMs) || newestAt > sinceMs) {
     const limit = 4000
+    const from = Number.isFinite(sinceMs) ? new Date(sinceMs - 1500) : new Date(now.getTime() - 30_000)
     const list = await prisma.excelRow.findMany({
-      where: { sheetId, updatedAt: { gte: new Date(Date.now() - 30_000) } },
+      where: { sheetId, updatedAt: { gte: from } },
       select: { id: true, rowIndex: true, data: true, version: true },
       orderBy: { updatedAt: 'asc' },
       take: limit + 1,
@@ -66,7 +72,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   // 筛选条件和年份设置对整个工作表生效，所有查看者共享并持久保存
-  const dataVersion = `${agg._max.updatedAt ? agg._max.updatedAt.toISOString() : ''}|${agg._count._all}|${agg._sum.version ?? 0}`
+  const dataVersion = `${newest?.updatedAt ? newest.updatedAt.toISOString() : ''}|${rowTotal}`
 
   // 正在编辑的单元格内容：SSE 断线时这里也能把“对方正在打的字”带回来
   let drafts: any[] = []
@@ -81,7 +87,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     viewers,
     me: { id: user.id, username: user.username, role: user.role },
     dataVersion,
-    rowCount: agg._count._all,
+    rowCount: rowTotal,
     historyVersion: latestHistory?.id || 0,
     changes,
     changesTruncated,

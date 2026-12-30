@@ -636,6 +636,10 @@ export function SheetTable({
             // 刚粘贴过的行：用本地内容，别被这次拉取里的旧快照盖掉（会闪一下旧内容）
             const pastedAt = recentPasteRef.current.get(item.id)
             if (old && pastedAt && Date.now() - pastedAt < 20000) return old
+            // 本机刚改过这一行：保存请求可能还在路上，服务端这份还是改之前的内容。
+            // 直接拿它覆盖会让刚输入的文字/刚清除的行“先闪回旧样子、过一会儿才变回来”。
+            const editedAt = localEditAtRef.current.get(item.id)
+            if (old && editedAt && Date.now() - editedAt < 60000 && old.version >= item.version) return old
             if (old && old.rowIndex === item.rowIndex && old.version === item.version) return old
             return item
           })
@@ -810,7 +814,9 @@ export function SheetTable({
       if (localEditedAt && Date.now() - localEditedAt < 60000) return
       // 本地版本更新时忽略（避免旧数据把刚编辑的内容盖回去）；版本相同但内容确实变了（批量保存/填色）则要更新
       if (existing) {
-        if (existing.version > item.version) return
+        // 删除/清空必须无条件生效：本机版本号万一比服务端高，也不能把已删除的行继续留在屏幕上
+        const incomingDeleted = Boolean(item.data?.__deleted)
+        if (!incomingDeleted && existing.version > item.version) return
         if (existing.version === item.version && JSON.stringify(existing.data) === JSON.stringify(item.data)) return
       }
       if (!existing || existing.rowIndex !== item.rowIndex) orderChanged = true
@@ -944,8 +950,9 @@ export function SheetTable({
         idleTicks = 0
         if (document.visibilityState === 'visible') await loadAll(true, true)
       }
-      // 兜底轮询：SSE 正常时基本用不到；SSE 断了也能 5 秒内补上别人的改动
-      if (!cancelled) timer = setTimeout(ping, 1000)
+      // 兜底轮询：SSE 正常时基本用不到；SSE 断了也能在 2 秒内补上别人的改动。
+      // 服务端的 /live 已经按上次时间点做过短路（没人改就只查一条索引），这里不用再 1 秒一次把库压满
+      if (!cancelled) timer = setTimeout(ping, 2000)
     }
 
     function pingNow() {
@@ -1338,7 +1345,8 @@ export function SheetTable({
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            data: { ...base, [key]: (next.data as any)[key] },
+            // 整行已清空（要删除这一行）时必须保留 __deleted 标记，否则重试会把行“救回来”
+            data: next.data.__deleted ? { ...next.data } : { ...base, [key]: (next.data as any)[key] },
             version: latest?.row?.version ?? row.version,
           }),
         })
@@ -1765,6 +1773,7 @@ export function SheetTable({
     }
     if (!targetIds.size) return alert('请选择已保存的行')
     if (!confirm(`确定删除选中的 ${targetIds.size} 行？`)) return
+    targetIds.forEach(id => localEditAtRef.current.set(id, Date.now()))
     const prev = rowsRef.current
     const undoItem = pushUndoSnapshot(prev)
     const next = prev.map(r => targetIds.has(r.id) ? { ...r, data: { ...r.data, __deleted: true } } : r)
@@ -1813,6 +1822,7 @@ export function SheetTable({
       const r = allRows[ri]
       if (r && !r._blank) targetIds.add(r.id)
     }
+    targetIds.forEach(id => localEditAtRef.current.set(id, Date.now()))
     const updates: Array<{ id: number; data: Record<string, any> }> = []
     const nextRows = prev.map(r => {
       if (!targetIds.has(r.id)) return r
@@ -1831,12 +1841,15 @@ export function SheetTable({
     savingRef.current += 1
     try {
       for (const batch of chunk(updates, 100)) {
-        await fetch('/api/rows/batch', {
+        const res = await fetch('/api/rows/batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sheetId, rows: batch, reason: 'clear-cells' }),
         })
+        if (!res.ok) throw new Error('清除保存失败')
       }
+    } catch (e: any) {
+      alert(e?.message || '清除保存失败，请重试')
     } finally {
       savingRef.current = Math.max(0, savingRef.current - 1)
     }
@@ -1931,6 +1944,8 @@ export function SheetTable({
   async function clearRow(row: Row) {
     if (readOnly || row._blank) return
     writeSeqRef.current += 1
+    // 记成本机刚改过：在保存请求回来之前，整表刷新不能把这一行“救回来”
+    localEditAtRef.current.set(row.id, Date.now())
     const prev = rowsRef.current
     const undoItem = pushUndoSnapshot(prev)
     const empty: Record<string, any> = {}
@@ -1942,13 +1957,16 @@ export function SheetTable({
     savingRef.current += 1
     try {
       await logSheetHistory('clear-row', prev, nextRows, new Set([row.id]), undoItem)
-      await fetch(`/api/rows/${row.id}`, {
-        method: 'PATCH',
+      // 走批量接口（不比对版本号）：以前走单行 PATCH，本机版本号和服务端短暂不一致时会返回
+      // “冲突”，而这里又没有兜底，结果就是“本机看着已清除，服务端还是旧内容，管理员一直看到这行”。
+      const res = await fetch('/api/rows/batch', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data: empty, version: row.version }),
-      }).then(r => r.json()).then(d => {
-        if (d.row) updateRows(rowsRef.current.map(r => r.id === d.row.id ? { ...r, data: d.row.data, version: d.row.version } : r))
-      }).catch(() => {})
+        body: JSON.stringify({ sheetId, rows: [{ id: row.id, data: empty }], reason: 'clear-row' }),
+      })
+      if (!res.ok) throw new Error('清除保存失败')
+    } catch (e: any) {
+      alert(e?.message || '清除保存失败，请重试')
     } finally {
       savingRef.current = Math.max(0, savingRef.current - 1)
     }
@@ -2749,6 +2767,8 @@ export function SheetTable({
     const prev = rowsRef.current
     const nextData = { ...row.data }
     changedKeys.forEach(key => { nextData[key] = mobileEdit.drafts[key] })
+    // 整行内容被清空后同样直接删除该行，与表内删除保持一致（否则别处还会看到一条空行）
+    if (cols.every(col => String(nextData[col.key] ?? '').trim() === '')) nextData.__deleted = true
     savingRef.current += 1
     try {
       if (row._blank) {
