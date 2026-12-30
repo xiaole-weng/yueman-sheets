@@ -465,6 +465,9 @@ export function SheetTable({
   const queryFocusRef = useRef(false)
   // 空白行“建行”请求：同一个临时行只建一次，后面的格子等这条请求返回后按格合并写入
   const rowCreateRef = useRef(new Map<number, Promise<any>>())
+  // 空白行（临时负数 id）建行成功后被真实行替换：记住对应关系，
+  // 否则建行期间用户还在这一格打字，提交时按临时 id 找不到行，刚输入的内容会被直接丢掉
+  const tempToRealRef = useRef(new Map<number, number>())
   const savingRef = useRef(0)
   // 提交锁：避免回车 + blur 重复提交导致重复建行
   const commitGuardRef = useRef('')
@@ -1218,10 +1221,18 @@ export function SheetTable({
       s.add(row.id)
       return s
     })
+    // 这一行原本是不是“已清空/已删除”状态：如果是，写入内容时必须整行提交把删除标记去掉，
+    // 否则服务端那行还带着删除标记，本机看着有内容、管理员那边一直看不到
+    const wasDeleted = Boolean(row.data.__deleted)
     const next = { ...row, data: { ...row.data, [key]: value } }
     // 清空最后一个单元格后整行已无内容，直接删除该行，不保留空行号
     if (String(value ?? '').trim() === '' && cols.every(c => String(next.data[c.key] ?? '').trim() === '')) {
       next.data = { ...next.data, __deleted: true }
+    } else if (next.data.__deleted) {
+      // 往“已清空/已删除”的行里重新写入内容时必须去掉删除标记，否则这一格刚输入就被隐藏
+      // （本机和对方都看不到），表现就是“闪一下就没了”
+      next.data = { ...next.data }
+      delete next.data.__deleted
     }
     savingRef.current += 1
     try {
@@ -1281,6 +1292,13 @@ export function SheetTable({
           base.sort((a, b) => a.rowIndex - b.rowIndex)
           const nextRows = base
           updateRows(nextRows)
+          // 记住“临时行 → 真实行”的对应关系，并让编辑状态的指向跟着换过去：
+          // 建行期间用户还在这一格继续打字，提交时必须按真实行 id 找到这一行，否则内容会丢
+          tempToRealRef.current.set(row.id, realRow.id)
+          if (editingCellRef.current?.rowId === row.id) {
+            editingCellRef.current = { rowId: realRow.id, colKey: editingCellRef.current.colKey }
+            setEditingCell({ rowId: realRow.id, colKey: editingCellRef.current.colKey })
+          }
           // 真实行已在列表里，立刻清掉占位数据，否则虚拟行和真实行会同时显示同一内容再消失（闪烁）
           setPendingBlank(prev => {
             if (prev[row.id] === undefined) return prev
@@ -1329,8 +1347,8 @@ export function SheetTable({
       let res = await fetch(`/api/rows/${row.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(next.data.__deleted
-          // 整行已清空要删除这一行：必须提交整行数据（带删除标记），不能只合并单格
+        body: JSON.stringify(next.data.__deleted || wasDeleted
+          // 整行已清空要删除这一行 / 原本是删除状态要恢复：都必须提交整行数据，不能只合并单格
           ? { data: next.data, version: row.version }
           : { data: next.data, version: row.version, colKey: key, value: next.data[key] }),
       })
@@ -1345,8 +1363,8 @@ export function SheetTable({
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            // 整行已清空（要删除这一行）时必须保留 __deleted 标记，否则重试会把行“救回来”
-            data: next.data.__deleted ? { ...next.data } : { ...base, [key]: (next.data as any)[key] },
+            // 整行已清空（要删除这一行）或原本是删除状态（要恢复）时必须提交整行，否则重试会把删除标记丢掉
+            data: next.data.__deleted || wasDeleted ? { ...next.data } : { ...base, [key]: (next.data as any)[key] },
             version: latest?.row?.version ?? row.version,
           }),
         })
@@ -1833,6 +1851,7 @@ export function SheetTable({
       }
       // 整行内容被清空后直接删除该行，不再留下空行占着行号
       if (cols.every(col => String(data[col.key] ?? '').trim() === '')) data.__deleted = true
+      else if (data.__deleted) delete data.__deleted
       if (!r._blank) updates.push({ id: r.id, data })
       return { ...r, data }
     })
@@ -2500,10 +2519,18 @@ export function SheetTable({
 
   // 编辑结束后清空输入框：放在 layout effect 里，此时输入框已经透明，清空不会再闪一下；
   // 下一次直接输入时不会把上一次的内容接在后面
+  const lastEditedCellRef = useRef<{ rowId: number; colKey: string } | null>(null)
   useLayoutEffect(() => {
-    if (editingCell) return
+    if (editingCell) { lastEditedCellRef.current = editingCell; return }
     editValueRef.current = ''
-    const el = captureRef.current
+    const last = lastEditedCellRef.current
+    lastEditedCellRef.current = null
+    if (!last) return
+    // 只清“刚才编辑的那一格”的输入框：所有格子共用 captureRef，以前清的是最后挂载的那个输入框，
+    // 快速换格时会把刚选中、已经开始打字的下一格清空，表现就是“字闪一下就没了”
+    const el = rootRef.current?.querySelector(
+      `input[data-row-id="${last.rowId}"][data-col-key="${last.colKey}"]`,
+    ) as HTMLInputElement | null
     if (el && el.value) el.value = ''
   }, [editingCell])
 
@@ -2645,7 +2672,9 @@ export function SheetTable({
     }
     // 编辑结束后把编辑期间缓存的远端改动补上
     window.setTimeout(flushPendingRemote, 60)
-    const row = rowsRef.current.find(r => r.id === cell.rowId)
+    // 临时行可能在建行返回后已被真实行替换：先把 id 换成真实行 id，否则找不到行、内容被丢掉
+    const resolvedRowId = tempToRealRef.current.get(cell.rowId) ?? cell.rowId
+    const row = rowsRef.current.find(r => r.id === resolvedRowId)
     if (row) {
       // 空白行临时行没有输入内容就撤掉，不新建空行
       if (row._temp && String(finalValue ?? '').trim() === '') {
@@ -2656,7 +2685,7 @@ export function SheetTable({
       if (String(raw) !== finalValue) saveCell(row, cell.colKey, finalValue)
     } else {
       // 空白行：只有输入了内容才创建新行
-      const blank = allRows.find(r => r.id === cell.rowId)
+      const blank = allRows.find(r => r.id === resolvedRowId)
       if (blank && String(finalValue ?? '') !== '') saveCell(blank, cell.colKey, finalValue)
     }
   }
@@ -2769,6 +2798,7 @@ export function SheetTable({
     changedKeys.forEach(key => { nextData[key] = mobileEdit.drafts[key] })
     // 整行内容被清空后同样直接删除该行，与表内删除保持一致（否则别处还会看到一条空行）
     if (cols.every(col => String(nextData[col.key] ?? '').trim() === '')) nextData.__deleted = true
+    else if (nextData.__deleted) delete nextData.__deleted
     savingRef.current += 1
     try {
       if (row._blank) {
