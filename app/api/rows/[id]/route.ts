@@ -29,21 +29,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const body: any = await req.json().catch(() => ({}))
   const { data, version, colKey, value } = body || {}
 
-  await prisma.recordHistory.create({
-    data: {
-      tableName: 'ExcelRow',
-      recordId: id,
-      snapshot: { data: (old as any).data } as any,
-      changedBy: user.id,
-      reason: 'edit',
-    },
-  })
-
-  // 单元格级保存：在数据库里原子地把这一格并进最新内容（jsonb 合并）。
-  // 以前是“先读整行出来，再整体写回”：同一行连续改多个格子时（网络/数据库慢的时候几乎必然并发），
-  // 后一次请求拿着自己读到的旧快照覆盖回去，把前一次刚写好的格子抹掉——
-  // 表现就是“一个一个慢慢填，过一会儿内容自己没了；手速快就闪一下没了”。
-  // 放到 SQL 里做 data || patch，每次更新只动这一格，并发也不会互相覆盖。
+  // 单元格级保存不再每次写一条“整行快照”历史：那是一次额外的插入 + 大 JSON 写入，
+  // 是每次敲格子都变慢的主要原因。整行更新/删除仍照常记录历史。
   if (typeof colKey === 'string' && colKey) {
     const patch = JSON.stringify({ [colKey]: value })
     await prisma.$executeRaw`
@@ -59,6 +46,16 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     })
     return Response.json({ row })
   }
+
+  await prisma.recordHistory.create({
+    data: {
+      tableName: 'ExcelRow',
+      recordId: id,
+      snapshot: { data: (old as any).data } as any,
+      changedBy: user.id,
+      reason: 'edit',
+    },
+  })
 
   if (version !== old.version) {
     return Response.json({ error: '冲突' }, { status: 409 })

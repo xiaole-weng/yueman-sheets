@@ -101,7 +101,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
                 where: { sheetId, updatedAt: { gte: new Date(newestAt - 3000) } },
                 select: { id: true, rowIndex: true, data: true, version: true },
                 orderBy: { rowIndex: 'asc' },
-                take: 3000,
+                take: 500,
               })
               lastRowChangeAt = newestAt
               send('rows', {
