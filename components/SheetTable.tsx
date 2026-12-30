@@ -945,7 +945,7 @@ export function SheetTable({
         if (document.visibilityState === 'visible') await loadAll(true, true)
       }
       // 兜底轮询：SSE 正常时基本用不到；SSE 断了也能 5 秒内补上别人的改动
-      if (!cancelled) timer = setTimeout(ping, 5000)
+      if (!cancelled) timer = setTimeout(ping, 2000)
     }
 
     function pingNow() {
