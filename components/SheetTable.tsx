@@ -1568,6 +1568,9 @@ export function SheetTable({
     if (!pinsValid) pinsQueryRef.current = query
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
+      // 查找框里有名字时，“优先显示”名单一律不生效：只要不匹配这个名字就绝不显示，
+      // 彻底避免换名字时闪出上一轮粘贴/编辑过的行（正在编辑的那一行由下面的兜底逻辑保留）
+      if (query.trim()) return pass(r)
       return (pinsValid && pinnedIds.has(r.id)) || pass(r)
     })
     if (sortCol) {
