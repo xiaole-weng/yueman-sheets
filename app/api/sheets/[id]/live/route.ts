@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireUser } from '@/lib/auth'
+import { getSession } from '@/lib/auth'
 
 const STALE_MS = 45_000
 
@@ -12,7 +12,10 @@ async function findSheet(sheetId: number) {
 }
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
-  const user = await requireUser()
+  // 未登录直接返回 401（而不是抛异常）：这两个接口每 1~2 秒就被调用一次，
+  // 抛异常会让 Next 把每次 401 当成错误打印，日志被刷满
+  const user = await getSession()
+  if (!user) return new Response('未登录', { status: 401 })
   const sheetId = Number(params.id)
   if (!Number.isInteger(sheetId) || sheetId <= 0) return Response.json({ error: '参数错误' }, { status: 400 })
 
@@ -99,7 +102,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {
-  const user = await requireUser()
+  const user = await getSession()
+  if (!user) return new Response('未登录', { status: 401 })
   const sheetId = Number(params.id)
   if (!Number.isInteger(sheetId) || sheetId <= 0) return Response.json({ ok: true })
 

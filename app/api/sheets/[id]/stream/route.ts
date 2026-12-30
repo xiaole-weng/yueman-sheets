@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { prisma } from '@/lib/db'
-import { requireUser } from '@/lib/auth'
+import { getSession } from '@/lib/auth'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -12,7 +12,10 @@ const TICK_MS = 350
 
 // SSE 推送：数据、在线状态、共享筛选一旦变化立即推给浏览器，替代 2 秒轮询
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
-  const user = await requireUser()
+  // 与 /live 同理：断线重连时浏览器会反复请求这个接口，未登录必须正常返回 401，
+  // 不能抛异常，否则每次重连都会在服务端日志里留下一条错误
+  const user = await getSession()
+  if (!user) return new Response('未登录', { status: 401 })
   const sheetId = Number(params.id)
   if (!Number.isInteger(sheetId) || sheetId <= 0) return new Response('bad request', { status: 400 })
   const sheet = await prisma.excelSheet.findUnique({ where: { id: sheetId }, select: { id: true } })
