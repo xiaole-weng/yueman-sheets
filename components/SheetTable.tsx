@@ -442,6 +442,8 @@ export function SheetTable({
   const [captureEnabled, setCaptureEnabled] = useState(false)
   // SSE 回调里要用到“我是谁”，用 ref 保存最新值
   const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
+  // 会话已经过期（接口返回 401）：为真时不再重建推送连接，避免每几秒打一次 401 刷满服务端日志
+  const authDeadRef = useRef(false)
   // 编辑中内容的推送节流
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
@@ -886,6 +888,15 @@ export function SheetTable({
       try {
         const query = lastSince ? `?since=${encodeURIComponent(lastSince)}` : ''
         const res = await fetch(`/api/sheets/${sheetId}/live${query}`, { method: 'POST', cache: 'no-store' })
+        // 会话过期（401）：立刻停掉所有轮询与推送，回到登录页。
+        // 不处理的话这个标签页会一直每几秒打一次接口，服务端日志里全是 401 报错，页面也一直不同步。
+        if (res.status === 401) {
+          authDeadRef.current = true
+          cancelled = true
+          if (timer) clearTimeout(timer)
+          window.location.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`)
+          return
+        }
         if (res.ok) {
           const data: any = await res.json().catch(() => ({}))
           if (cancelled) return
@@ -1063,6 +1074,7 @@ export function SheetTable({
     }
 
     const connect = () => {
+      if (authDeadRef.current) return
       try {
         source = new EventSource(`/api/sheets/${sheetId}/stream`)
       } catch { return }
@@ -1073,7 +1085,7 @@ export function SheetTable({
     // 守望：超过 12 秒一条推送都没收到（服务端每 5 秒有 ping），说明这条长连接已经静默挂死
     // （切网/代理断开时浏览器不会自己重连）。主动重建连接，实时同步立刻恢复。
     const watchdog = setInterval(() => {
-      if (closed) return
+      if (closed || authDeadRef.current) return
       if (Date.now() - lastMsgAt < 12000) return
       lastMsgAt = Date.now()
       try { source?.close() } catch {}
