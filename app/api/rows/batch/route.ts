@@ -41,7 +41,10 @@ export async function POST(req: NextRequest) {
         savedRows[index] = null
       }
     }
-    const rowIndex = nextIndex++
+    const wantedIndex = Number(r?.rowIndex)
+    // 客户端指定了行号就用客户端的行号（粘贴新建行必须和本机那笔占位行对上，
+    // 否则实时同步会把它当成另一条行，界面上会多出重复的一行）
+    const rowIndex = Number.isFinite(wantedIndex) && wantedIndex > 0 ? wantedIndex : nextIndex++
     return async () => {
       savedRows[index] = await prisma.excelRow.create({
         data: { sheetId: sheetId!, data: r.data, rowIndex },

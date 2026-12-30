@@ -3063,7 +3063,7 @@ export function SheetTable({
     const rowPositions = new Map(prev.map((row, index) => [row.id, index]))
     let nextRowIndex = prev.reduce((max, row) => Math.max(max, row.rowIndex), 0) + 1
     let tempId = -Date.now()
-    const payload: Array<{ id: number | null; data: Record<string, any>; tempId?: number }> = []
+    const payload: Array<{ id: number | null; data: Record<string, any>; tempId?: number; rowIndex?: number }> = []
     for (let i = 0; i < matrix.length; i++) {
       const targetRow = allRows[rowStart + i]
       const data: Record<string, any> = { ...(targetRow?.data || {}) }
@@ -3082,8 +3082,13 @@ export function SheetTable({
         if (index !== undefined) existingRows[index] = { ...existingRows[index], data }
         payload.push({ id: targetRow.id, data })
       } else {
-        existingRows.push({ id: tempId, rowIndex: nextRowIndex++, data, version: 0 })
-        payload.push({ id: null, data, tempId })
+        // 新建的行必须把“本地这笔行号”一起发给服务端：
+        // 否则服务端按自己的最大行号另分配一个，两边行号对不上，
+        // 实时同步就认不出“这条真实行就是刚才那笔临时行”，于是本机先显示临时行、
+        // 5 秒后被同步又插进一条真实行 —— 看起来就是“粘贴出一模一样的两行”。
+        const localRowIndex = nextRowIndex++
+        existingRows.push({ id: tempId, rowIndex: localRowIndex, data, version: 0 })
+        payload.push({ id: null, data, tempId, rowIndex: localRowIndex })
         tempId--
       }
     }
@@ -3112,12 +3117,28 @@ export function SheetTable({
       const result: any = await res.json().catch(() => ({}))
       const savedRows: Row[] = Array.isArray(result.rows) ? result.rows : []
       const replacements = new Map<number, Row>()
+      const usedRealIds = new Set<number>()
       batch.forEach((item, index) => {
-        if (item.tempId !== undefined && savedRows[index]) replacements.set(item.tempId, savedRows[index])
+        if (item.tempId === undefined) return
+        // 优先按顺序取；拿不到就按行号找（服务端返回顺序异常时也不会把临时行留在界面上）
+        const saved = savedRows[index] || savedRows.find(r => r && r.rowIndex === item.rowIndex && !usedRealIds.has(r.id))
+        if (!saved) return
+        usedRealIds.add(saved.id)
+        replacements.set(item.tempId, saved)
       })
       if (replacements.size) {
         replacements.forEach(row => { affected.add(row.id); recentPasteRef.current.set(row.id, Date.now()) })
-        updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
+        // 替换时同时去掉可能已被实时同步插进来的同一条真实行，避免同一行显示两遍
+        const seen = new Set<number>()
+        const nextList: Row[] = []
+        rowsRef.current.forEach(row => {
+          const replaced = replacements.get(row.id)
+          const target = replaced || row
+          if (seen.has(target.id)) return
+          seen.add(target.id)
+          nextList.push(target)
+        })
+        updateRows(nextList)
       }
     })
 
