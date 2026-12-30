@@ -1605,6 +1605,15 @@ export function SheetTable({
         list = [...list.slice(0, insertAt), editingRow, ...list.slice(insertAt)]
       }
     }
+    // 当前正在操作的那一行（刚在查找结果下的空白行里输入、还没换格）也必须保留显示，
+    // 否则会被严格过滤掉，看起来“刚填就闪没了”（内容其实已经保存）
+    const activeRowId = selectedRowRef.current ?? editingCellRef.current?.rowId
+    if (activeRowId != null && !list.some(r => r.id === activeRowId)) {
+      const activeRow = rows.find(r => r.id === activeRowId)
+      if (activeRow && !activeRow.data.__deleted && !activeRow.data.__summary && !activeRow.data.__empty) {
+        list = [...list, activeRow]
+      }
+    }
     return list
   }, [rows, filterSig, query, filters, filterQuery, colorBg, colorFont, cols, colorCol, sortCol, sortDir, pinnedIds])
 
