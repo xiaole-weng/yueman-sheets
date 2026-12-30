@@ -2939,9 +2939,9 @@ export function SheetTable({
     updateRows(existingRows)
     const affected = new Set<number>()
     for (const p of payload) if (p.id) affected.add(p.id)
-    // 粘贴后的行在当前筛选下也先保留显示，否则用户会以为“没粘贴上、清了筛选才出来”。
-    // 但查找框里有名字时不能这么做：否则视图会跳到之前粘贴过、却不匹配这个名字的行上去
-    if (affected.size && !query.trim()) setPinnedIds(prev => new Set([...prev, ...affected]))
+    // 粘贴后不再把这些行“临时保留显示”：以前这么做过，结果查找 B 时会把之前查找 A 时粘贴的行
+    // 闪出来。现在粘贴的内容就地写入，显示与否完全由当前查找/筛选条件决定，不会再冒出别的行。
+    affected.forEach(id => recentPasteRef.current.set(id, Date.now()))
     // 刚粘贴的行同样记成本机刚改过：避免实时同步把保存前的旧快照回传过来，
     // 让刚粘上的内容先闪一下旧内容再变回来
     affected.forEach(id => localEditAtRef.current.set(id, Date.now()))

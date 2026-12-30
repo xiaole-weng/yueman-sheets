@@ -38,6 +38,9 @@ export default function WorkbookStats({ rows, cols }: { rows: StatRow[]; cols: S
     const d = new Date()
     return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
   })
+  // 费用：手动填写的金额，没填按 0 算（只参与“纯利润”计算）
+  const [fee, setFee] = useState('')
+  const feeNum = Number(String(fee).replace(/[^\d.-]/g, '')) || 0
 
   const stats = useMemo(() => {
     const pickCol = (...patterns: RegExp[]) => {
@@ -193,11 +196,23 @@ export default function WorkbookStats({ rows, cols }: { rows: StatRow[]; cols: S
   }
 
   return (
-    <div className="grid grid-cols-10 gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[14px] shadow-sm">
+    <div className="grid grid-cols-12 gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[14px] shadow-sm">
       {card('人数', String(stats.principalCount), 'bg-slate-50', 'text-slate-800')}
+      <div className="flex min-w-0 flex-col rounded-lg border border-slate-100 bg-rose-50 px-2 py-1">
+        <span className="truncate text-[11px] leading-tight text-slate-500">费用</span>
+        <input
+          value={fee}
+          onChange={e => setFee(e.target.value)}
+          onKeyDown={e => e.stopPropagation()}
+          placeholder="0"
+          inputMode="decimal"
+          className="w-full bg-transparent text-[15px] font-semibold leading-tight tabular-nums text-rose-700 outline-none"
+        />
+      </div>
       {card('总本金', money(stats.principalSum), 'bg-slate-50', 'text-slate-800')}
       {card(`本金（${stats.dayLabel}下款）`, money(stats.principalDay), 'bg-emerald-50', 'text-emerald-700', shiftDay)}
       {card(`总利润（${stats.monthLabel}收款）`, money(stats.profitMonth), 'bg-blue-50', 'text-blue-700', shiftMonth)}
+      {card(`纯利润（${stats.monthLabel}）`, money(stats.profitMonth - stats.overdueMonth - feeNum), 'bg-indigo-50', 'text-indigo-700')}
       {card(`利润（${stats.dayLabel}收款）`, money(stats.profitToday), 'bg-blue-50', 'text-blue-700', shiftDay)}
       {card(`总逾期（${stats.monthLabel}收款）`, money(stats.overdueMonth), 'bg-amber-50', 'text-amber-700', shiftMonth)}
       {card(`总佣金（${stats.monthLabel}下款）`, money(stats.commissionMonth), 'bg-violet-50', 'text-violet-700', shiftMonth)}
