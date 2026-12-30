@@ -3223,6 +3223,10 @@ export function SheetTable({
   function seedFromCapture(el: HTMLInputElement, rowId: number, colKey: string) {
     const text = el.value
     if (!text) return
+    // 拼音/五笔等输入法正在组合时绝不能进入编辑态：一进入就会 setEditingCell、改写输入框样式和值，
+    // 输入法组合被打断，第一个字母被“吃掉”（表现为 ni'h 这种断开的拼音）。
+    // 组合结束后 onCompositionEnd 会再调用一次这里，那时才真正进入编辑。
+    if (composingRef.current) return
     // 注意：这里绝对不能因为“按键时间较早”就把输入框清空。
     // 之前用 800ms 判断外部工具注入文字，结果正常快速输入（点击后立刻打字）也会被清掉，
     // 表现就是“刚打的字闪一下就没了”，已去掉这个判断。
@@ -4226,7 +4230,9 @@ export function SheetTable({
                                 onBlur={commitCellEdit}
                                 onChange={e => (isEditing
                                   ? handleEditorChange(e, r, c.key)
-                                  : seedFromCapture(e.currentTarget, r.id, c.key))}
+                                  : ((e.nativeEvent as any).isComposing || composingRef.current
+                                    ? undefined
+                                    : seedFromCapture(e.currentTarget, r.id, c.key)))}
                                 onKeyDown={e => (isEditing ? handleEditorKeyDown(e, r, c.key) : handleCaptureKeyDown(e))}
                                 onPaste={isEditing ? undefined : handleCellPaste}
                                 onCompositionStart={() => {
