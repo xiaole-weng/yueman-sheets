@@ -641,8 +641,9 @@ export function SheetTable({
             if (old && pastedAt && Date.now() - pastedAt < 20000) return old
             // 本机刚改过这一行：保存请求可能还在路上，服务端这份还是改之前的内容。
             // 直接拿它覆盖会让刚输入的文字/刚清除的行“先闪回旧样子、过一会儿才变回来”。
+            // 这里不看版本号：本机乐观版本号可能落后于服务端，用版本号判断会把刚输入的内容盖掉。
             const editedAt = localEditAtRef.current.get(item.id)
-            if (old && editedAt && Date.now() - editedAt < 60000 && old.version >= item.version) return old
+            if (old && editedAt && Date.now() - editedAt < 60000) return old
             if (old && old.rowIndex === item.rowIndex && old.version === item.version) return old
             return item
           })
@@ -1335,7 +1336,17 @@ export function SheetTable({
       // 版本号还是旧值，会被当成“同版本不同内容”直接覆盖，表现为闪一下、刚输入的内容丢失。
       // 本地版本领先旧快照后，这类过期数据会被 applyChangedRows 忽略。
       next.version = (row.version ?? 1) + 1
-      const nextRows = prevSnapshot.map(r => r.id === row.id ? next : r)
+      // 关键：本地只把“这一格”合到当前最新的行数据上，不能拿发起保存时的那份整行快照去替换。
+      // 同一行连续快速打几格时，几次保存会同时在飞；以前每次都用各自的旧快照整行替换，
+      // 后一次就会把前一次刚输入的格子又盖回空值 —— 表现就是“刚打好的格子闪一下就空了”，
+      // 而且本机和服务端（服务端是按格合并的）会显示成不同的内容。
+      const nextRows = rowsRef.current.map(r => {
+        if (r.id !== row.id) return r
+        const data: Record<string, any> = { ...r.data, [key]: (next.data as any)[key] }
+        if (next.data.__deleted) data.__deleted = true
+        else if (data.__deleted) delete data.__deleted
+        return { ...r, data, version: Math.max(r.version ?? 1, (row.version ?? 1) + 1) }
+      })
       updateRows(nextRows)
       // 改完的内容在当前筛选下即使不再匹配也先保留显示，避免“刚改完的行直接消失、要清筛选才找得到”
       setPinnedIds(prev => (prev.has(row.id) ? prev : new Set(prev).add(row.id)))
