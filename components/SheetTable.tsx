@@ -945,7 +945,7 @@ export function SheetTable({
         if (document.visibilityState === 'visible') await loadAll(true, true)
       }
       // 兜底轮询：SSE 正常时基本用不到；SSE 断了也能 5 秒内补上别人的改动
-      if (!cancelled) timer = setTimeout(ping, 5000)
+      if (!cancelled) timer = setTimeout(ping, 1000)
     }
 
     function pingNow() {
@@ -2974,7 +2974,12 @@ export function SheetTable({
       })
       if (replacements.size) {
         replacements.forEach(row => { affected.add(row.id); recentPasteRef.current.set(row.id, Date.now()) })
-        updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
+        // 同一行位置上的临时行要立刻清掉，否则服务端真实行插进来后会和它并存，
+        // 表现为“先出现一行、几秒后又多出一行”
+        const realRowIndexes = new Set(Array.from(replacements.values()).map(r => r.rowIndex))
+        updateRows(rowsRef.current
+          .filter(row => !(row.id < 0 && realRowIndexes.has(row.rowIndex)))
+          .map(row => replacements.get(row.id) || row))
       }
     })
 
