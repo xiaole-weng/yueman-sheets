@@ -2527,6 +2527,14 @@ export function SheetTable({
   // 编辑结束后把焦点交回单元格输入代理（没有代理时给回表格），下一次键入从第一个字母就进入输入框
   function focusCellSurface() {
     window.setTimeout(() => {
+      // 先按“当前选中的那一格”去找输入框：captureRef 是所有输入框共用的，
+      // 旧输入框卸载后它会被置空，这时只聚焦容器的话，接下来打的第一个字母就没有输入框接收
+      const rowId = selectedRowRef.current
+      const colKey = selectedColRef.current
+      const el = (rowId != null && colKey
+        ? rootRef.current?.querySelector(`input[data-row-id="${rowId}"][data-col-key="${colKey}"]`)
+        : null) as HTMLInputElement | null
+      if (el) { el.focus({ preventScroll: true }); return }
       const capture = captureRef.current
       // 禁止浏览器为了让焦点元素可见而自动滚动，否则提交后视图会跳、看着像闪一下
       if (capture) capture.focus({ preventScroll: true })
@@ -4155,8 +4163,14 @@ export function SheetTable({
                             applySelection(r.id, c.key)
                             setRangeSel({ rowA: globalRowIdx, rowB: globalRowIdx, colA: ci, colB: ci })
                             setAllSelected(false)
-                            // 选中后交给新渲染的输入代理（autoFocus），不要聚焦旧格的输入框，否则会触发多余滚动
-                            if (!captureRef.current) rootRef.current?.focus()
+                            // 选中后显式聚焦这一格的输入代理：点的是同一格、或提交后焦点刚回到容器时，
+                            // 输入框不会重新挂载、也就不会自动聚焦，不补这一步的话第一下按键会被吞掉
+                            window.requestAnimationFrame(() => {
+                              const el = rootRef.current?.querySelector(
+                                `input[data-row-id="${r.id}"][data-col-key="${c.key}"]`,
+                              ) as HTMLInputElement | null
+                              if (el && document.activeElement !== el) el.focus({ preventScroll: true })
+                            })
                           }}
                           onMouseEnter={() => {
                             if (!draggingRef.current || !draggingStartRef.current) return
