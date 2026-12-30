@@ -826,7 +826,10 @@ export function SheetTable({
     const pinIds: number[] = []
     changed.forEach((item: any) => {
       const id = Number(item?.id)
-      if (Number.isFinite(id) && id > 0 && visibleBefore.has(id)) pinIds.push(id)
+      if (!Number.isFinite(id) || id <= 0) return
+      // 管理员/查看端：别人一改就立刻显示出来（核对数据就靠这个）；
+      // 普通用户端：只保留“改动前本来就在视图里”的行，避免查找时凭空多出别的行
+      if (readOnly || visibleBefore.has(id)) pinIds.push(id)
     })
     if (pinIds.length) {
       setPinnedIds(prev => {
@@ -1765,7 +1768,7 @@ export function SheetTable({
     // 当前选中的那一行（还没进编辑框、或刚编辑完）也同样保留显示，
     // 否则查找时这一行被严格过滤掉，用户会觉得“一输入就闪一下然后不见”
     const activeRowId = selectedRowRef.current
-    if (activeRowId != null && activeRowId > 0 && !list.some(r => r.id === activeRowId)) {
+    if (activeRowId != null && !list.some(r => r.id === activeRowId)) {
       const activeRow = rows.find(r => r.id === activeRowId)
       if (activeRow && !activeRow.data.__deleted && !activeRow.data.__summary && !activeRow.data.__empty) {
         list = [...list, activeRow]
