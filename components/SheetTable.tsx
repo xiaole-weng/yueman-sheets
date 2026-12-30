@@ -3306,17 +3306,10 @@ export function SheetTable({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       const root = rootRef.current
       if (!root || (e.target instanceof Node && root.contains(e.target))) return
-      // 切格瞬间输入框正在重建（旧的已卸载、新的还没挂上），这一两个字符没有输入框接收，
-      // 焦点落在 body 上就会被丢掉——手速快时表现为“闪一下、少几个字”。
-      // 这里直接把它补进当前选中的单元格，并立刻聚焦输入框，后续字符就正常进入输入框
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1 && selectedRow != null && selectedCol && !readOnly) {
-        const row = allRows.find(item => item.id === selectedRow)
-        if (row) {
-          e.preventDefault()
-          startCellEdit(row, selectedCol, e.key)
-          return
-        }
-      }
+      // 这里以前有一段“焦点不在表格里时，把按键直接补进当前选中单元格”的兜底。
+      // 它会把整个单元格的内容覆盖成这一个字符（正在输入的 123 变成 4 / 变空），
+      // 是“输入时闪一下、内容丢失”的直接原因之一，已删除。
+      // 正常输入由每格自带的输入代理接收（选中格出现时自动聚焦），不需要这条兜底。
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') copySelection()
       // 焦点不在表格内时，方向键同样可以移动选中单元格
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
