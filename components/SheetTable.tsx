@@ -333,6 +333,9 @@ export function SheetTable({
   const [pendingBlank, setPendingBlank] = useState<Record<number, Record<string, any>>>({})
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState(initialFilter?.query || '')
+  // 查找内容一变，之前“临时保留显示”的行（例如上一次查找时粘贴过的行）立即作废：
+  // 否则上一次粘贴的行会混进这一次的查找结果里，出现跟当前名字不匹配的行
+  useEffect(() => { setPinnedIds(prev => (prev.size ? new Set<number>() : prev)) }, [query])
   const [showYear, setShowYear] = useState(initialFilter?.showYear || false)
   const [yearCols, setYearCols] = useState<Record<string, boolean>>(() => ({ ...loadYearCols(sheetId), ...(initialFilter?.yearCols || {}) }))
   const [filterQuery, setFilterQuery] = useState<Record<string, string>>(initialFilter?.filterQuery || {})
