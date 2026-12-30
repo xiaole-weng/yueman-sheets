@@ -178,7 +178,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
       void tick()
       tickTimer = setInterval(() => { void tick() }, TICK_MS)
-      beatTimer = setInterval(() => send('ping', { t: Date.now() }), 15000)
+      // 心跳 5 秒一次：客户端靠它判断这条长连接是否已经“静默挂死”，太稀会拖慢自动重连
+      beatTimer = setInterval(() => send('ping', { t: Date.now() }), 5000)
 
       const stop = () => {
         closed = true

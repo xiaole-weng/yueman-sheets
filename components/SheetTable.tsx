@@ -986,12 +986,15 @@ export function SheetTable({
     if (typeof EventSource === 'undefined') return
     let closed = false
     let source: EventSource | null = null
-    try {
-      source = new EventSource(`/api/sheets/${sheetId}/stream`)
-    } catch { return }
+    // 最后收到任何一条推送的时间：用来发现“连接还在、但再也收不到消息”的静默挂死
+    let lastMsgAt = Date.now()
 
-    source.addEventListener('presence', (ev: MessageEvent) => {
+    const attach = (src: EventSource) => {
+    src.addEventListener('ping', () => { lastMsgAt = Date.now() })
+
+    src.addEventListener('presence', (ev: MessageEvent) => {
       if (closed) return
+      lastMsgAt = Date.now()
       try {
         const payload = JSON.parse(ev.data)
         const nextViewers = Array.isArray(payload?.viewers) ? payload.viewers : []
@@ -1000,8 +1003,9 @@ export function SheetTable({
       } catch {}
     })
 
-    source.addEventListener('rows', (ev: MessageEvent) => {
+    src.addEventListener('rows', (ev: MessageEvent) => {
       if (closed) return
+      lastMsgAt = Date.now()
       try {
         const payload = JSON.parse(ev.data)
         // 首次（含断线重连）推送：断线期间可能有人改过数据，必须补一次全量，否则会一直停在旧数据
@@ -1029,16 +1033,18 @@ export function SheetTable({
       } catch {}
     })
 
-    source.addEventListener('view', (ev: MessageEvent) => {
+    src.addEventListener('view', (ev: MessageEvent) => {
       if (closed) return
+      lastMsgAt = Date.now()
       try {
         applyRemoteViewIfNewer(JSON.parse(ev.data))
       } catch {}
     })
 
     // 别人正在编辑的单元格内容：实时显示在对应格子上，提交后自动消失
-    source.addEventListener('drafts', (ev: MessageEvent) => {
+    src.addEventListener('drafts', (ev: MessageEvent) => {
       if (closed) return
+      lastMsgAt = Date.now()
       try {
         const payload = JSON.parse(ev.data)
         const list = Array.isArray(payload?.drafts) ? payload.drafts : []
@@ -1054,9 +1060,31 @@ export function SheetTable({
         setRemoteDrafts(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
       } catch {}
     })
+    }
+
+    const connect = () => {
+      try {
+        source = new EventSource(`/api/sheets/${sheetId}/stream`)
+      } catch { return }
+      attach(source)
+    }
+    connect()
+
+    // 守望：超过 12 秒一条推送都没收到（服务端每 5 秒有 ping），说明这条长连接已经静默挂死
+    // （切网/代理断开时浏览器不会自己重连）。主动重建连接，实时同步立刻恢复。
+    const watchdog = setInterval(() => {
+      if (closed) return
+      if (Date.now() - lastMsgAt < 12000) return
+      lastMsgAt = Date.now()
+      try { source?.close() } catch {}
+      connect()
+      // 顺便补一次全量，断线期间别人的改动不会漏
+      void loadAll(true, true)
+    }, 4000)
 
     return () => {
       closed = true
+      clearInterval(watchdog)
       source?.close()
     }
   }, [sheetId])
@@ -1239,11 +1267,28 @@ export function SheetTable({
     try {
       if (row._blank) {
         if (value === '' || value == null) return
+        // 这一行可能已经建好了（临时行已被真实行替换）：直接按格合并到真实行。
+        // 以前这里找不到临时行就什么都不做，建行之后继续输入的格子只在服务端有、本机不显示，
+        // 表现就是“本机闪一下丢了、管理员那边却有”。
+        const realId = tempToRealRef.current.get(row.id)
+        if (realId) {
+          const alive = rowsRef.current.some(r => r.id === realId)
+          if (alive) {
+            updateRows(rowsRef.current.map(r => r.id === realId ? { ...r, data: { ...r.data, [key]: value } } : r))
+          }
+          await fetch(`/api/rows/${realId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ colKey: key, value }),
+          }).catch(() => {})
+          return
+        }
         // 临时行已经在列表里：先把输入的内容落到这一行，建行返回后就地换成真实行，
         // 中间不会出现“内容先消失再出现”的闪烁
         const inList = rowsRef.current.some(r => r.id === row.id)
         if (inList) {
-          updateRows(rowsRef.current.map(r => r.id === row.id ? { ...r, data: next.data } : r))
+          // 只合并这一格，不能用发起保存时的整行快照替换（会把刚输入的其它格盖回空值）
+          updateRows(rowsRef.current.map(r => r.id === row.id ? { ...r, data: { ...r.data, [key]: value } } : r))
         } else {
           setPendingBlank(prev => ({ ...prev, [row.id]: next.data }))
         }
@@ -1279,8 +1324,12 @@ export function SheetTable({
           }
           // 落在原来的位置：临时行就地在同一位置换成真实行（沿用渲染 key，不重建该行、不闪烁）
           const realRow: Row = { ...serverRow, _renderKey: row._renderKey ?? row.id }
-          // 建行期间同一行又填了别的格子：把这些内容一起并到这条真实行上，不能丢
-          const mergedData: any = { ...realRow.data, ...next.data }
+          // 建行期间同一行又填了别的格子：把这些内容一起并到这条真实行上，不能丢。
+          // 注意要并“临时行此刻的完整数据”——建行请求带的是发起那一刻的快照，之后输入的格子
+          // 只在临时行里，只并 next.data 会把它们弄丢（本机丢、服务端有，就是两端内容不一致）。
+          const tempNow = rowsRef.current.find(r => r.id === row.id)?.data ?? {}
+          const existingRealNow = rowsRef.current.find(r => r.id === realRow.id)?.data ?? {}
+          const mergedData: any = { ...realRow.data, ...existingRealNow, ...tempNow, ...next.data }
           delete mergedData.__deleted
           realRow.data = mergedData
           // 去掉临时行；如果这条真实行已经在列表里（建行请求先返回过），就原地更新，
@@ -2494,6 +2543,15 @@ export function SheetTable({
     setSelectedCol(colKey)
   }
 
+  // 当前选中的行对象：临时行可能已经换成真实行，这里按映射 + 兜底两种 id 都找一遍，
+  // 避免“明明选中了单元格，删除键却提示找不到行”而不生效
+  function currentSelectedRow(): Row | undefined {
+    const id = selectedRowRef.current
+    if (id == null) return undefined
+    const realId = tempToRealRef.current.get(id)
+    return allRows.find(r => r.id === (realId ?? id)) || allRows.find(r => r.id === id)
+  }
+
   // 正在编辑的内容实时推给别人（管理员也能看到用户当前输入到哪），节流 100ms
   function pushDraft(rowId: number, colKey: string, value: string, immediate = false) {
     const send = () => {
@@ -2669,9 +2727,12 @@ export function SheetTable({
     // 手速快时，点进下一格的那一瞬间按键可能还落在“上一格的输入框”里，
     // 于是编辑框里的内容会落后于真实输入（少最后几个字），提交就丢内容。
     // 谁更长就以谁为准：删除字符时两者是同步的，不会误判。
-    const finalValue = cached.length > domValue.length
-      ? cached
-      : (domValue !== '' ? domValue : (cached || editValue))
+    // 输入框还在页面上时，就以它的真实内容为准（哪怕是空）——否则“把内容全删掉”会被当成
+    // “没取到值”，又把进入编辑时的旧内容（editValue）提交回去，表现就是删除键删不掉最后一个字。
+    // 只有在输入框已经不在了（快速换格、节点已卸载）时才退回缓存值。
+    const finalValue = inputEl
+      ? (cached.length > domValue.length ? cached : domValue)
+      : (cached || editValue)
     // 注意：这里不能立刻清空输入框，否则会出现“先变空再显示”的一帧闪烁，
     // 统一在编辑器关闭后的 layout effect 里清（那时输入框已经透明，看不见）
     lastSentDraftRef.current = ''
@@ -3185,7 +3246,7 @@ export function SheetTable({
     // 拼音组合过程中的按键一律交还输入法，绝不拦截，否则首个字母就会丢
     if (native.isComposing || composingRef.current || e.key === 'Process' || native.keyCode === 229) return
     const ctrl = e.ctrlKey || e.metaKey
-    const row = allRows.find(item => item.id === selectedRowRef.current)
+    const row = currentSelectedRow()
     const colKey = selectedColRef.current
     if (e.key === 'Enter') {
       // 和 WPS 一致：选中状态按回车是往下走一格，要改内容用 F2 或再次点击
