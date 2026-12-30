@@ -781,6 +781,9 @@ export function SheetTable({
     if (!changed.length) return
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
     let touched = false
+    // 别人新加的行：即使当前有筛选/查找条件、这一行不匹配，也要先显示出来，
+    // 否则用户刚输入的内容在管理员这边完全看不到
+    const addedIds: number[] = []
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
     let orderChanged = false
     changed.forEach(item => {
@@ -813,24 +816,15 @@ export function SheetTable({
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version, _renderKey: replacedRenderKey })
+      if (!existing) addedIds.push(item.id)
     })
     if (!touched) return
-    // 只有“改动之前就已经在当前视图里看得见”的行，才临时保留显示（避免正在编辑的行突然消失）；
-    // 原本不在当前查找/筛选结果里的行，数据照常更新但不再被强行插进视图——
-    // 否则找某个名字时，过几秒就会凭空多出上次编辑过的那一行，还会闪一下
-    const visibleBefore = new Set<number>()
-    rowsRef.current.forEach(r => {
-      if (r.data.__deleted || r.data.__summary || r.data.__empty) return
-      if (passesFilters(r)) visibleBefore.add(r.id)
-    })
+    // 别人改动过的行，本机一律先“置顶显示”：即使当前有查找/筛选条件、这一行不匹配，
+    // 也要让对方正在输入/刚清空的内容立刻可见（管理员核对数据就靠这个）。
+    // 只在新出现时才更新状态，避免每 5 秒轮询重复触发重渲染（那本身就会看起来闪一下）
     const pinIds: number[] = []
-    changed.forEach((item: any) => {
-      const id = Number(item?.id)
-      if (!Number.isFinite(id) || id <= 0) return
-      // 管理员/查看端：别人一改就立刻显示出来（核对数据就靠这个）；
-      // 普通用户端：只保留“改动前本来就在视图里”的行，避免查找时凭空多出别的行
-      if (readOnly || visibleBefore.has(id)) pinIds.push(id)
-    })
+    changed.forEach((item: any) => { const id = Number(item?.id); if (Number.isFinite(id) && id > 0) pinIds.push(id) })
+    addedIds.forEach(id => pinIds.push(id))
     if (pinIds.length) {
       setPinnedIds(prev => {
         let hasNew = false
@@ -1424,184 +1418,6 @@ export function SheetTable({
     return base
   }
 
-  // 工作簿统计条：口径固定，不管表格当前怎么筛选/查找，都按整表所有数据行统计
-  // 统计条选择的时间：默认当前月份 / 当天，可用卡片上的 ▲▼ 切换
-  const [statMonth, setStatMonth] = useState(() => {
-    const d = new Date()
-    return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}`
-  })
-  const [statDay, setStatDay] = useState(() => {
-    const d = new Date()
-    return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
-  })
-
-  const stats = useMemo(() => {
-    const pickCol = (...patterns: RegExp[]) => {
-      for (const re of patterns) {
-        const col = cols.find(c => re.test(String(c.label ?? '')) || re.test(String(c.key ?? '')))
-        if (col) return col
-      }
-      return null
-    }
-    const principalCol = pickCol(/本金/, /放款金额/, /借款金额/)
-    const profitCol = pickCol(/利润/, /收益/, /利息/)
-    const overdueCol = pickCol(/逾期/)
-    const commissionCol = pickCol(/佣金/)
-    const loanDateCol = pickCol(/下款日期|下款时间|放款日期|放款时间/, /下款|放款/)
-    const payDateCol = pickCol(/收款时间|回款时间|收款日期|回款日期/, /收款|回款/)
-
-    const [selY, selM] = statMonth.split('/').map(Number)
-    const [dayY, dayM, dayD] = statDay.split('/').map(Number)
-    const inSelMonth = (v: any) => {
-      const p = parseDate(String(v ?? ''))
-      return !!p && p.y === selY && p.mo === selM
-    }
-    const inSelDay = (v: any) => {
-      const p = parseDate(String(v ?? ''))
-      return !!p && p.y === dayY && p.mo === dayM && (p.d ?? 1) === dayD
-    }
-
-    // 本金只统计“白底/无填充 + 黑字”的格子
-    const plainCell = (row: Row, colKey: string) => {
-      const st = (((row.data as any).__styles || {}) as Record<string, any>)[colKey] || {}
-      const bg = normColor(st.bg)
-      const font = normColor(st.font)
-      const bgPlain = bg === '__none__' || bg === '#FFFFFF'
-      const fontPlain = font === '__none__' || font === '#000000'
-      return bgPlain && fontPlain
-    }
-
-    // 金额格子里常带“元/¥/千分位”，统计时统一剥掉再转数字
-    const numOf = (v: any): number | null => {
-      const s = String(v ?? '').replace(/[,，\s¥￥元块]/g, '')
-      if (s === '') return null
-      const n = Number(s)
-      return Number.isFinite(n) ? n : null
-    }
-
-    // 佣金列：只有真实数字（且不为 0）才算佣金；0 / 空白 / 复租 都不算
-    const commKey = commissionCol?.key ?? ''
-    const commNumber = (row: Row) => {
-      const n = numOf(row.data[commKey])
-      return n !== null && n !== 0
-    }
-    // 佣金列写着 0 或“复租”的，按复租统计
-    const commRerent = (row: Row) => {
-      const s = String(row.data[commKey] ?? '').trim()
-      return s === '0' || s.includes('复租')
-    }
-
-    let principalSum = 0
-    let principalCount = 0
-    let principalDay = 0
-    let profitMonth = 0
-    let profitToday = 0
-    let overdueMonth = 0
-    let commissionMonth = 0
-    let commissionDay = 0
-    let rerentMonth = 0
-    let rerentDay = 0
-
-    const allDataRows = rows.filter(r => !(r as any)._temp && !r.data.__deleted && !r.data.__summary && !r.data.__empty)
-
-    allDataRows.forEach(row => {
-      if (principalCol && plainCell(row, principalCol.key)) {
-        const raw = String(row.data[principalCol.key] ?? '').trim()
-        if (raw !== '') principalCount += 1
-        const n = numOf(row.data[principalCol.key])
-        if (n !== null) principalSum += n
-      }
-      // 下款日期 + 佣金列相关的四个数：本金(当天)、总佣金(当月)、佣金(当天)、总复租(当月)、复租(当天)
-      if (loanDateCol && commissionCol) {
-        const loanMonth = inSelMonth(row.data[loanDateCol.key])
-        const loanDay = inSelDay(row.data[loanDateCol.key])
-        if (commNumber(row)) {
-          const c = numOf(row.data[commKey]) ?? 0
-          if (loanMonth) commissionMonth += c
-          if (loanDay) commissionDay += c
-          if (loanDay && principalCol) {
-            const pn = numOf(row.data[principalCol.key])
-            if (pn !== null) principalDay += pn
-          }
-        }
-        if (commRerent(row) && principalCol) {
-          const pn = numOf(row.data[principalCol.key]) ?? 0
-          if (loanMonth) rerentMonth += pn
-          if (loanDay) rerentDay += pn
-        }
-      }
-      if (!payDateCol) return
-      const sameMonth = inSelMonth(row.data[payDateCol.key])
-      const sameDay = inSelDay(row.data[payDateCol.key])
-      if (sameMonth && profitCol) {
-        const n = numOf(row.data[profitCol.key])
-        if (n !== null) profitMonth += n
-      }
-      if (sameDay && profitCol) {
-        const n = numOf(row.data[profitCol.key])
-        if (n !== null) profitToday += n
-      }
-      if (sameMonth && overdueCol) {
-        const n = numOf(row.data[overdueCol.key])
-        if (n !== null) overdueMonth += n
-      }
-    })
-
-    return {
-      monthLabel: `${selM}月`,
-      dayLabel: `${dayM}/${dayD}`,
-      principalCol,
-      profitCol,
-      overdueCol,
-      commissionCol,
-      loanDateCol,
-      payDateCol,
-      principalSum,
-      principalCount,
-      principalDay,
-      profitMonth,
-      profitToday,
-      overdueMonth,
-      commissionMonth,
-      commissionDay,
-      rerentMonth,
-      rerentDay,
-    }
-  }, [rows, cols, statMonth, statDay])
-
-  function fmtMoney(v: number) {
-    return v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-  }
-
-  // ▲▼：按月/按天前后切换统计范围
-  function shiftStatMonth(delta: number) {
-    const [y, m] = statMonth.split('/').map(Number)
-    const d = new Date(y, m - 1 + delta, 1)
-    setStatMonth(`${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}`)
-  }
-  function shiftStatDay(delta: number) {
-    const [y, m, dd] = statDay.split('/').map(Number)
-    const d = new Date(y, m - 1, dd + delta)
-    setStatDay(`${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`)
-  }
-
-  function statCard(label: string, value: string, tone: string, valueTone: string, onShift?: (delta: number) => void) {
-    return (
-      <div className={`flex min-w-0 flex-col rounded-lg border border-slate-100 ${tone} px-2 py-1`}>
-        <span className="flex items-center justify-between gap-1 text-[11px] leading-tight text-slate-500">
-          <span className="truncate">{label}</span>
-          {onShift && (
-            <span className="flex shrink-0 flex-col leading-[8px]">
-              <button type="button" onClick={() => onShift(1)} className="text-[8px] text-slate-400 hover:text-blue-600" title="下一个">▲</button>
-              <button type="button" onClick={() => onShift(-1)} className="text-[8px] text-slate-400 hover:text-blue-600" title="上一个">▼</button>
-            </span>
-          )}
-        </span>
-        <span className={`truncate text-[15px] font-semibold tabular-nums leading-tight ${valueTone}`}>{value}</span>
-      </div>
-    )
-  }
-
   function displayValue(key: string, v: any) {
     // 年份只按列设置，未开启的日期列始终隐藏年份（单/双位月日都能识别）
     const showColumnYear = yearCols[key] === true
@@ -1723,14 +1539,9 @@ export function SheetTable({
       cache.set(r, ok)
       return ok
     }
-    // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”。
-    // 但只要查找框里有名字，视图就严格只显示命中这个名字的行：
-    // 以前查找时那些“临时保留显示”的行会突然跳出来（上一次查找/粘贴的内容），还会闪一下。
-    // 正在编辑/刚选中的那一行由下面的兜底逻辑插回去，所以不会因为严格过滤而消失。
-    const searching = query.trim() !== ''
+    // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
-      if (searching) return pass(r)
       return pinnedIds.has(r.id) || pass(r)
     })
     if (sortCol) {
@@ -1763,15 +1574,6 @@ export function SheetTable({
           }
         }
         list = [...list.slice(0, insertAt), editingRow, ...list.slice(insertAt)]
-      }
-    }
-    // 当前选中的那一行（还没进编辑框、或刚编辑完）也同样保留显示，
-    // 否则查找时这一行被严格过滤掉，用户会觉得“一输入就闪一下然后不见”
-    const activeRowId = selectedRowRef.current
-    if (activeRowId != null && !list.some(r => r.id === activeRowId)) {
-      const activeRow = rows.find(r => r.id === activeRowId)
-      if (activeRow && !activeRow.data.__deleted && !activeRow.data.__summary && !activeRow.data.__empty) {
-        list = [...list, activeRow]
       }
     }
     return list
@@ -3713,19 +3515,6 @@ export function SheetTable({
           </div>
         </div>
       )}
-
-      <div className="grid grid-cols-10 gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[14px] shadow-sm">
-        {statCard('人数', String(stats.principalCount), 'bg-slate-50', 'text-slate-800')}
-        {statCard('总本金', fmtMoney(stats.principalSum), 'bg-slate-50', 'text-slate-800')}
-        {statCard(`本金（${stats.dayLabel}下款）`, fmtMoney(stats.principalDay), 'bg-emerald-50', 'text-emerald-700', shiftStatDay)}
-        {statCard(`总利润（${stats.monthLabel}收款）`, fmtMoney(stats.profitMonth), 'bg-blue-50', 'text-blue-700', shiftStatMonth)}
-        {statCard(`利润（${stats.dayLabel}收款）`, fmtMoney(stats.profitToday), 'bg-blue-50', 'text-blue-700', shiftStatDay)}
-        {statCard(`总逾期（${stats.monthLabel}收款）`, fmtMoney(stats.overdueMonth), 'bg-amber-50', 'text-amber-700', shiftStatMonth)}
-        {statCard(`总佣金（${stats.monthLabel}下款）`, fmtMoney(stats.commissionMonth), 'bg-violet-50', 'text-violet-700', shiftStatMonth)}
-        {statCard(`佣金（${stats.dayLabel}下款）`, fmtMoney(stats.commissionDay), 'bg-violet-50', 'text-violet-700', shiftStatDay)}
-        {statCard(`总复租（${stats.monthLabel}下款）`, fmtMoney(stats.rerentMonth), 'bg-teal-50', 'text-teal-700', shiftStatMonth)}
-        {statCard(`复租（${stats.dayLabel}下款）`, fmtMoney(stats.rerentDay), 'bg-teal-50', 'text-teal-700', shiftStatDay)}
-      </div>
 
       <div
         ref={boxRef}
