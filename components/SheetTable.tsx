@@ -476,6 +476,9 @@ export function SheetTable({
   // 本机最近编辑过这一行的时间：网络/数据库慢时，远端回传的整行快照常常是“改之前”的版本，
   // 直接应用会把刚录进去的内容盖掉（闪一下 / 慢慢消失），所以这段时间内不采用远端整行快照
   const localEditAtRef = useRef(new Map<number, number>())
+  // 刚粘贴的行：20 秒内任何“从服务端整表拉取/增量回传”的数据都不许覆盖它们，
+  // 否则粘贴后会被保存前的旧快照盖一下，看起来就是闪出一个旧内容
+  const recentPasteRef = useRef(new Map<number, number>())
   const copiedRef = useRef<{ rows: string[][]; styles: Array<Array<Record<string, any>>>; startRow: number; startCol: number } | null>(null)
   const restoringScrollRef = useRef(false)
   const draggingRef = useRef(false)
@@ -625,6 +628,9 @@ export function SheetTable({
           const prevMap = new Map(rowsRef.current.map(row => [row.id, row]))
           const merged = all.map(item => {
             const old = prevMap.get(item.id)
+            // 刚粘贴过的行：用本地内容，别被这次拉取里的旧快照盖掉（会闪一下旧内容）
+            const pastedAt = recentPasteRef.current.get(item.id)
+            if (old && pastedAt && Date.now() - pastedAt < 20000) return old
             if (old && old.rowIndex === item.rowIndex && old.version === item.version) return old
             return item
           })
@@ -790,6 +796,9 @@ export function SheetTable({
     changed.forEach(item => {
       // 正在编辑的行先不覆盖，避免输入被远端数据冲掉
       if (editingCellRef.current?.rowId === item.id) return
+      // 刚粘贴过的行同样先不覆盖
+      const pastedAt = recentPasteRef.current.get(item.id)
+      if (pastedAt && Date.now() - pastedAt < 20000) return
       touched = true
       let replacedRenderKey: number | undefined
       const existing = byId.get(item.id)
@@ -2925,6 +2934,7 @@ export function SheetTable({
     // 刚粘贴的行同样记成本机刚改过：避免实时同步把保存前的旧快照回传过来，
     // 让刚粘上的内容先闪一下旧内容再变回来
     affected.forEach(id => localEditAtRef.current.set(id, Date.now()))
+    affected.forEach(id => recentPasteRef.current.set(id, Date.now()))
 
     const queue = chunk(payload, 100).map(batch => async () => {
       const res = await fetch('/api/rows/batch', {
@@ -2943,7 +2953,7 @@ export function SheetTable({
         if (item.tempId !== undefined && savedRows[index]) replacements.set(item.tempId, savedRows[index])
       })
       if (replacements.size) {
-        replacements.forEach(row => affected.add(row.id))
+        replacements.forEach(row => { affected.add(row.id); recentPasteRef.current.set(row.id, Date.now()) })
         updateRows(rowsRef.current.map(row => replacements.get(row.id) || row))
       }
     })
