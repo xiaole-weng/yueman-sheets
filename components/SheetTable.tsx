@@ -791,9 +791,6 @@ export function SheetTable({
     if (!changed.length) return
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
     let touched = false
-    // 别人新加的行：即使当前有筛选/查找条件、这一行不匹配，也要先显示出来，
-    // 否则用户刚输入的内容在管理员这边完全看不到
-    const addedIds: number[] = []
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
     let orderChanged = false
     changed.forEach(item => {
@@ -830,15 +827,24 @@ export function SheetTable({
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version, _renderKey: replacedRenderKey })
-      if (!existing) addedIds.push(item.id)
     })
     if (!touched) return
     // 别人改动过的行，本机一律先“置顶显示”：即使当前有查找/筛选条件、这一行不匹配，
     // 也要让对方正在输入/刚清空的内容立刻可见（管理员核对数据就靠这个）。
     // 只在新出现时才更新状态，避免每 5 秒轮询重复触发重渲染（那本身就会看起来闪一下）
+    // 只有“改动前就已经在当前查找/筛选结果里看得见”的行才临时保留显示（防止编辑中的行突然消失）；
+    // 原本不匹配当前查找条件的行，数据照常更新但不再被强行插进视图 ——
+    // 否则管理员开着查找时，别人的改动会把不相关的行塞进结果里，用户端也会因此闪出不相关的内容
+    const visibleBefore = new Set<number>()
+    rowsRef.current.forEach(r => {
+      if (r.data.__deleted || r.data.__summary || r.data.__empty) return
+      if (passesFilters(r)) visibleBefore.add(r.id)
+    })
     const pinIds: number[] = []
-    changed.forEach((item: any) => { const id = Number(item?.id); if (Number.isFinite(id) && id > 0) pinIds.push(id) })
-    addedIds.forEach(id => pinIds.push(id))
+    changed.forEach((item: any) => {
+      const id = Number(item?.id)
+      if (Number.isFinite(id) && id > 0 && visibleBefore.has(id)) pinIds.push(id)
+    })
     if (pinIds.length) {
       setPinnedIds(prev => {
         let hasNew = false
