@@ -1628,12 +1628,9 @@ export function SheetTable({
       cache.set(r, ok)
       return ok
     }
-    // 输入查找关键字时，视图严格只显示命中关键字的行：
-    // 以前“刚编辑过的行临时保留显示”会让上次编辑的行在查找结果里突然冒出来（还闪一下）
-    const searching = query.trim() !== ''
+    // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
-      if (searching) return pass(r)
       return pinnedIds.has(r.id) || pass(r)
     })
     if (sortCol) {
