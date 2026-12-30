@@ -329,6 +329,8 @@ export function SheetTable({
   const [rows, setRows] = useState<Row[]>(() => rowsCache.get(sheetId) || [])
   // 新录入的行在筛选状态下也临时显示
   const [pinnedIds, setPinnedIds] = useState<Set<number>>(new Set())
+  // 这份“优先显示”登记只属于登记时的那个查找关键字；关键字一变立即失效（同步判断，避免先闪一帧）
+  const pinsQueryRef = useRef('')
   // 空白行录入的内容先本地渲染，等服务端建行返回后再切换到真实行，避免回车后单元格瞬间空白（闪烁）
   const [pendingBlank, setPendingBlank] = useState<Record<number, Record<string, any>>>({})
   const [loading, setLoading] = useState(false)
@@ -1560,9 +1562,13 @@ export function SheetTable({
       return ok
     }
     // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”
+    // 查找关键字一变，上一轮留下的“优先显示”登记立即作废（这里同步判断，不依赖 effect，
+    // 否则换名字后的第一帧还会把上一轮粘贴/编辑过的行闪出来）
+    const pinsValid = pinsQueryRef.current === query
+    if (!pinsValid) pinsQueryRef.current = query
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
-      return pinnedIds.has(r.id) || pass(r)
+      return (pinsValid && pinnedIds.has(r.id)) || pass(r)
     })
     if (sortCol) {
       const col = cols.find(c => c.key === sortCol)
