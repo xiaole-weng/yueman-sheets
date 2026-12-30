@@ -802,9 +802,10 @@ export function SheetTable({
       touched = true
       let replacedRenderKey: number | undefined
       const existing = byId.get(item.id)
-      // 本机刚改过这一行：短时间内不接受远端整行快照（慢网/慢库回传的旧版本会把刚录的内容盖掉）
+      // 本机刚改过这一行：只认本机内容，不接受远端整行快照覆盖（含版本号回传），
+      // 这样“保存回包”永远不会把屏幕上已经显示的内容再刷一遍，消除输入瞬间的闪烁
       const localEditedAt = localEditAtRef.current.get(item.id)
-      if (localEditedAt && Date.now() - localEditedAt < 20000) return
+      if (localEditedAt && Date.now() - localEditedAt < 60000) return
       // 本地版本更新时忽略（避免旧数据把刚编辑的内容盖回去）；版本相同但内容确实变了（批量保存/填色）则要更新
       if (existing) {
         if (existing.version > item.version) return
