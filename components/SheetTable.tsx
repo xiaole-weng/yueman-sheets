@@ -1584,17 +1584,17 @@ export function SheetTable({
 
   function statCard(label: string, value: string, tone: string, valueTone: string, onShift?: (delta: number) => void) {
     return (
-      <div className={`flex min-w-[120px] flex-col rounded-lg border border-slate-100 ${tone} px-2.5 py-1.5`}>
-        <span className="flex items-center justify-between gap-1 text-[12px] text-slate-500">
+      <div className={`flex min-w-0 flex-col rounded-lg border border-slate-100 ${tone} px-2 py-1`}>
+        <span className="flex items-center justify-between gap-1 text-[11px] leading-tight text-slate-500">
           <span className="truncate">{label}</span>
           {onShift && (
-            <span className="flex shrink-0 flex-col leading-[9px]">
-              <button type="button" onClick={() => onShift(1)} className="text-[9px] text-slate-400 hover:text-blue-600" title="下一个">▲</button>
-              <button type="button" onClick={() => onShift(-1)} className="text-[9px] text-slate-400 hover:text-blue-600" title="上一个">▼</button>
+            <span className="flex shrink-0 flex-col leading-[8px]">
+              <button type="button" onClick={() => onShift(1)} className="text-[8px] text-slate-400 hover:text-blue-600" title="下一个">▲</button>
+              <button type="button" onClick={() => onShift(-1)} className="text-[8px] text-slate-400 hover:text-blue-600" title="上一个">▼</button>
             </span>
           )}
         </span>
-        <span className={`text-[16px] font-semibold tabular-nums ${valueTone}`}>{value}</span>
+        <span className={`truncate text-[15px] font-semibold tabular-nums leading-tight ${valueTone}`}>{value}</span>
       </div>
     )
   }
@@ -1720,9 +1720,14 @@ export function SheetTable({
       cache.set(r, ok)
       return ok
     }
-    // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”
+    // 刚在空白行新录入的行临时保留显示，避免被当前筛选条件立即隐藏而被认为“内容消失”。
+    // 但只要查找框里有名字，视图就严格只显示命中这个名字的行：
+    // 以前查找时那些“临时保留显示”的行会突然跳出来（上一次查找/粘贴的内容），还会闪一下。
+    // 正在编辑/刚选中的那一行由下面的兜底逻辑插回去，所以不会因为严格过滤而消失。
+    const searching = query.trim() !== ''
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
+      if (searching) return pass(r)
       return pinnedIds.has(r.id) || pass(r)
     })
     if (sortCol) {
@@ -1755,6 +1760,15 @@ export function SheetTable({
           }
         }
         list = [...list.slice(0, insertAt), editingRow, ...list.slice(insertAt)]
+      }
+    }
+    // 当前选中的那一行（还没进编辑框、或刚编辑完）也同样保留显示，
+    // 否则查找时这一行被严格过滤掉，用户会觉得“一输入就闪一下然后不见”
+    const activeRowId = selectedRowRef.current
+    if (activeRowId != null && activeRowId > 0 && !list.some(r => r.id === activeRowId)) {
+      const activeRow = rows.find(r => r.id === activeRowId)
+      if (activeRow && !activeRow.data.__deleted && !activeRow.data.__summary && !activeRow.data.__empty) {
+        list = [...list, activeRow]
       }
     }
     return list
@@ -3697,9 +3711,9 @@ export function SheetTable({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm sm:grid-cols-3 lg:grid-cols-5">
-        {statCard('总本金', fmtMoney(stats.principalSum), 'bg-slate-50', 'text-slate-800')}
+      <div className="grid grid-cols-10 gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[14px] shadow-sm">
         {statCard('人数', String(stats.principalCount), 'bg-slate-50', 'text-slate-800')}
+        {statCard('总本金', fmtMoney(stats.principalSum), 'bg-slate-50', 'text-slate-800')}
         {statCard(`本金（${stats.dayLabel}下款）`, fmtMoney(stats.principalDay), 'bg-emerald-50', 'text-emerald-700', shiftStatDay)}
         {statCard(`总利润（${stats.monthLabel}收款）`, fmtMoney(stats.profitMonth), 'bg-blue-50', 'text-blue-700', shiftStatMonth)}
         {statCard(`利润（${stats.dayLabel}收款）`, fmtMoney(stats.profitToday), 'bg-blue-50', 'text-blue-700', shiftStatDay)}
