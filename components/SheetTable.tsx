@@ -1296,6 +1296,14 @@ export function SheetTable({
           // 记住“临时行 → 真实行”的对应关系，并让编辑状态的指向跟着换过去：
           // 建行期间用户还在这一格继续打字，提交时必须按真实行 id 找到这一行，否则内容会丢
           tempToRealRef.current.set(row.id, realRow.id)
+          // “本机刚改过”的登记也要跟到真实行上：否则新行的保护只挂在临时 id 上，
+          // 建行后实时同步/整表刷新可以随意用服务端的旧快照覆盖这一行，
+          // 表现就是“新录入的内容闪一下就空了”
+          {
+            const prevAt = localEditAtRef.current.get(row.id)
+            localEditAtRef.current.delete(row.id)
+            localEditAtRef.current.set(realRow.id, Math.max(prevAt ?? 0, Date.now()))
+          }
           if (editingCellRef.current?.rowId === row.id) {
             editingCellRef.current = { rowId: realRow.id, colKey: editingCellRef.current.colKey }
             setEditingCell({ rowId: realRow.id, colKey: editingCellRef.current.colKey })
@@ -1388,6 +1396,19 @@ export function SheetTable({
         // 用“当时的整行内容”覆盖本地会把刚输入的另一格抹掉（闪一下、内容消失）。
         const target = rowsRef.current.find(r => r.id === data.row.id)
         if (target) target.version = Math.max(target.version ?? 1, data.row.version ?? 1)
+        // 再核对一次服务端到底存成了什么：万一被并发的旧写法盖掉（或请求里丢了字符），
+        // 这里补写一次，保证“本机看到的”和“管理员看到的”始终一致
+        if (!next.data.__deleted) {
+          const want = String((next.data as any)[key] ?? '')
+          const got = String((data.row.data || {})[key] ?? '')
+          if (want !== got) {
+            await fetch(`/api/rows/${row.id}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ data: {}, version: data.row.version, colKey: key, value: want }),
+            }).catch(() => {})
+          }
+        }
       }
     } catch (e: any) {
       alert(e?.message || '保存失败，请重试')
