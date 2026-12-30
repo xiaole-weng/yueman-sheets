@@ -781,9 +781,6 @@ export function SheetTable({
     if (!changed.length) return
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
     let touched = false
-    // 别人新加的行：即使当前有筛选/查找条件、这一行不匹配，也要先显示出来，
-    // 否则用户刚输入的内容在管理员这边完全看不到
-    const addedIds: number[] = []
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
     let orderChanged = false
     changed.forEach(item => {
@@ -816,23 +813,12 @@ export function SheetTable({
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version, _renderKey: replacedRenderKey })
-      if (!existing) addedIds.push(item.id)
     })
     if (!touched) return
-    // 别人改动过的行，本机一律先“置顶显示”：即使当前有查找/筛选条件、这一行不匹配，
-    // 也要让对方正在输入/刚清空的内容立刻可见（管理员核对数据就靠这个）。
-    // 只在新出现时才更新状态，避免每 5 秒轮询重复触发重渲染（那本身就会看起来闪一下）
-    const pinIds: number[] = []
-    changed.forEach((item: any) => { const id = Number(item?.id); if (Number.isFinite(id) && id > 0) pinIds.push(id) })
-    addedIds.forEach(id => pinIds.push(id))
-    if (pinIds.length) {
-      setPinnedIds(prev => {
-        let hasNew = false
-        const s = new Set(prev)
-        pinIds.forEach(id => { if (!s.has(id)) { s.add(id); hasNew = true } })
-        return hasNew ? s : prev
-      })
-    }
+    // 注意：同步回来的行不再“临时置顶/强行显示”。
+    // 之前只要别人的改动同步过来，就把这一行塞进当前视图，导致正在按名字查找时
+    // 过几秒突然多出一行上一次编辑过的内容（页面闪一下、结果被插一行）。
+    // 现在的行为：行数据照常静默更新，但显示与否仍严格由当前查找/筛选条件决定。
     const nextRows = orderChanged
       ? Array.from(byId.values()).sort((a, b) => a.rowIndex - b.rowIndex)
       : Array.from(byId.values())
