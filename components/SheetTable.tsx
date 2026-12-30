@@ -1,5 +1,6 @@
 'use client'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import WorkbookStats from './WorkbookStats'
 
 type Col = { key: string; label: string; width?: number }
 type Row = { id: number; rowIndex: number; data: Record<string, any>; version: number; _blank?: boolean; _temp?: boolean; _renderKey?: number }
@@ -2921,6 +2922,9 @@ export function SheetTable({
     for (const p of payload) if (p.id) affected.add(p.id)
     // 粘贴后的行在当前筛选下也先保留显示，否则用户会以为“没粘贴上、清了筛选才出来”
     if (affected.size) setPinnedIds(prev => new Set([...prev, ...affected]))
+    // 刚粘贴的行同样记成本机刚改过：避免实时同步把保存前的旧快照回传过来，
+    // 让刚粘上的内容先闪一下旧内容再变回来
+    affected.forEach(id => localEditAtRef.current.set(id, Date.now()))
 
     const queue = chunk(payload, 100).map(batch => async () => {
       const res = await fetch('/api/rows/batch', {
@@ -3515,6 +3519,9 @@ export function SheetTable({
           </div>
         </div>
       )}
+
+      {/* 统计条：独立组件，只读数据，不影响表格的输入与同步 */}
+      <WorkbookStats rows={rows as any} cols={cols as any} />
 
       <div
         ref={boxRef}
