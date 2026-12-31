@@ -547,6 +547,21 @@ export function SheetTable({
     map.forEach((item, key) => target.set(key, item))
     localCellAtRef.current.set(toId, target)
   }
+  // 服务端这一行是不是“本机这笔临时行”建出来的：行号相同还不够（别人可能占用了同一个行号），
+  // 再比对一下本机填过的格子内容，避免把粘贴的新行换成别人的行、又多出一条重复行
+  function sameRowContent(tempRow: Row, incoming: any): boolean {
+    const data = incoming?.data || {}
+    const keys = Object.keys(tempRow.data || {}).filter(k => !k.startsWith('__'))
+    let checked = 0
+    for (const k of keys) {
+      const mine = String(tempRow.data[k] ?? '').trim()
+      if (!mine) continue
+      checked += 1
+      if (String(data[k] ?? '').trim() !== mine) return false
+      if (checked >= 3) break
+    }
+    return checked > 0
+  }
 
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
   const columnsApi = `/api/sheets/${sheetId}/columns`
@@ -688,7 +703,15 @@ export function SheetTable({
           const nowTs = Date.now()
           const localTemps = rowsRef.current.filter(r => r.id < 0 && !r.data?.__deleted)
           const tempIndexes = new Set(localTemps.map(r => r.rowIndex))
-          const serverRows = tempIndexes.size ? all.filter(item => !tempIndexes.has(item.rowIndex)) : all
+          const serverRows = tempIndexes.size
+            ? all.filter(item => {
+              if (!tempIndexes.has(item.rowIndex)) return true
+              const temp = localTemps.find(t => t.rowIndex === item.rowIndex)
+              // 同号且内容对得上：就是本机这笔临时行建出来的，保留本机临时行（内容更新）、跳过服务端旧快照；
+              // 内容对不上说明行号被别的行占了，服务端这条照常保留
+              return !temp || !sameRowContent(temp, item)
+            })
+            : all
           const merged = serverRows.map(item => {
             const old = prevMap.get(item.id)
             // 刚粘贴过的行：用本地内容，别被这次拉取里的旧快照盖掉（会闪一下旧内容）
@@ -909,7 +932,9 @@ export function SheetTable({
       let mergedTempData: Record<string, any> | null = null
       if (!existing) {
         for (const [tempId, tempRow] of byId) {
-          if (tempId < 0 && tempRow.rowIndex === item.rowIndex) {
+          // 行号相同 + 内容对得上才算“本机这笔临时行”：
+          // 只看行号的话，别人占了同一个行号时会把本机的粘贴行换成别人的行，随后又多出一条重复行
+          if (tempId < 0 && tempRow.rowIndex === item.rowIndex && sameRowContent(tempRow, item)) {
             // 沿用临时行的渲染 key，让这一行原地替换（不重建 DOM，不闪）
             replacedRenderKey = tempRow._renderKey ?? tempId
             // 临时行里可能已经有本机刚输入、而服务端这份快照还没有的格子：
@@ -923,6 +948,10 @@ export function SheetTable({
             }
             migrateLocalCells(tempId, item.id)
             byId.delete(tempId)
+            // 同一行号上残留的其它临时行（重复粘贴产生的）一起清掉，避免同一行显示两遍
+            byId.forEach((other, otherId) => {
+              if (otherId < 0 && otherId !== tempId && other.rowIndex === item.rowIndex) byId.delete(otherId)
+            })
             break
           }
         }
@@ -2404,8 +2433,11 @@ export function SheetTable({
       })
       const data = { ...r.data, __styles: styles }
       if (!r._blank) updates.push({ id: r.id, data })
+      // 锁住这一行的样式：保存期间回传的旧快照不能把刚选的颜色刷回旧样子（闪一下又变回来）
+      markLocalCell(r.id, '__styles', styles)
       return { ...r, data }
     })
+    targetIds.forEach(id => localEditAtRef.current.set(id, Date.now()))
     updateRows(nextRows)
     await logSheetHistory('apply-color', prev, nextRows, targetIds, undoItem)
     savingRef.current += 1
@@ -3432,6 +3464,13 @@ export function SheetTable({
           seen.add(target.id)
           nextList.push(target)
         })
+        // 临时行已经被实时推送先换掉了：按 id 把服务端这一行补进去，避免这一行凭空消失
+        replacements.forEach(saved => {
+          if (seen.has(saved.id)) return
+          if (rowsRef.current.some(r => r.id === saved.id)) return
+          seen.add(saved.id)
+          nextList.push(saved)
+        })
         updateRows(nextList)
       }
     })
@@ -3442,7 +3481,17 @@ export function SheetTable({
         const job = queue.shift()
         if (job) await job()
       }
-    })).then(() => logSheetHistory('paste', prev, rowsRef.current, affected, undoItem)).catch((e: any) => {
+    })).then(() => {
+      // 收尾：粘贴新建的临时行如果服务端已经有同内容真实行（回包映射漏了/被实时推送先替换），
+      // 把残留的临时行清掉，否则界面上会多出重复的一行
+      const list = rowsRef.current
+      const realRows = list.filter(r => r.id > 0 && !r._blank)
+      const cleaned = list.filter(r =>
+        !(r.id < 0 && !r._blank && !r.data?.__deleted &&
+          realRows.some(real => real.rowIndex === r.rowIndex && sameRowContent(r, real))))
+      if (cleaned.length !== list.length) updateRows(cleaned)
+      return logSheetHistory('paste', prev, rowsRef.current, affected, undoItem)
+    }).catch((e: any) => {
       updateRows(prev)
       alert(e?.message || '粘贴保存失败，请重试')
     }).finally(() => {
