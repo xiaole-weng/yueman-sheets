@@ -4575,22 +4575,25 @@ export function SheetTable({
       {actionMenu && (
         <div className="fixed inset-0 z-[90] bg-black/10" onClick={() => setActionMenu(null)} onContextMenu={e => e.preventDefault()}>
           <div
-            className="absolute w-48 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl"
-            style={{ left: actionMenu.x, top: actionMenu.y }}
+            className="absolute w-60 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl"
+            style={{
+              left: Math.max(8, Math.min(actionMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 256)),
+              top: actionMenu.y,
+            }}
             onClick={e => e.stopPropagation()}
           >
-            <div className="border-b border-slate-100 px-3 pb-2 pt-1 text-[14px] font-semibold text-slate-700">
+            <div className="truncate border-b border-slate-100 px-1 pb-2 pt-0.5 text-[14px] font-semibold text-slate-700">
               {actionMenu.colKey ? cols.find(col => col.key === actionMenu.colKey)?.label || '单元格' : '整行操作'}
             </div>
-            <div className="mt-2 grid grid-cols-4 gap-1.5 text-[12px] leading-tight">
-              <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>{new Date().getMonth() + 1}/{new Date().getDate()}</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(6)}>日期+6</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(7)}>日期+7</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
-              {!readOnly && <button className="rounded-xl bg-red-50 px-2 py-2 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除</button>}
-              {!readOnly && <button className="rounded-xl bg-blue-600 px-2 py-2 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改</button>}
-              <button className="rounded-xl bg-slate-50 px-2 py-2 font-medium text-slate-400 active:bg-slate-100" onClick={() => setActionMenu(null)}>取消</button>
+            <div className="mt-2 grid grid-cols-4 gap-1.5 text-[13px] leading-none">
+              <button className="whitespace-nowrap rounded-lg bg-slate-100 px-1.5 py-2.5 font-medium text-slate-700 transition active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
+              {!readOnly && <button className="whitespace-nowrap rounded-lg bg-slate-100 px-1.5 py-2.5 font-medium text-slate-700 transition active:bg-blue-100" onClick={() => void insertTodayDate()}>{new Date().getMonth() + 1}/{new Date().getDate()}</button>}
+              {!readOnly && <button className="whitespace-nowrap rounded-lg bg-slate-100 px-1.5 py-2.5 font-medium text-slate-700 transition active:bg-blue-100" onClick={() => void insertLoanDateOffset(6)}>日6</button>}
+              {!readOnly && <button className="whitespace-nowrap rounded-lg bg-slate-100 px-1.5 py-2.5 font-medium text-slate-700 transition active:bg-blue-100" onClick={() => void insertLoanDateOffset(7)}>日7</button>}
+              {!readOnly && <button className="whitespace-nowrap rounded-lg bg-slate-100 px-1.5 py-2.5 font-medium text-slate-700 transition active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
+              {!readOnly && <button className="whitespace-nowrap rounded-lg bg-red-50 px-1.5 py-2.5 font-medium text-red-600 transition active:bg-red-100" onClick={clearFromActionMenu}>清除</button>}
+              {!readOnly && <button className="whitespace-nowrap rounded-lg bg-blue-600 px-1.5 py-2.5 font-medium text-white transition active:bg-blue-700" onClick={openMobileEditor}>修改</button>}
+              <button className="whitespace-nowrap rounded-lg bg-slate-50 px-1.5 py-2.5 font-medium text-slate-400 transition active:bg-slate-100" onClick={() => setActionMenu(null)}>取消</button>
             </div>
           </div>
         </div>
