@@ -5,7 +5,8 @@ import { requireUser } from '@/lib/auth'
 export async function GET() {
   const user = await requireUser()
   const isAdmin = user.role === 'admin' || user.role === 'super_admin'
-  const where: any = { deletedAt: null, fileName: { not: '__office__' } }
+  // 内部的虚拟文件（演示文稿用 __office__、旧版页面用 __pages__）不是用户文件，不能在文件列表里显示
+  const where: any = { deletedAt: null, fileName: { notIn: ['__office__', '__pages__'] } }
   if (!isAdmin) where.ownerId = user.id
   const [files, owners] = await Promise.all([
     prisma.excelFile.findMany({

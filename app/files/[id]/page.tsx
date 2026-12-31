@@ -87,7 +87,7 @@ export default function FileDetailPage() {
     const res = await fetch('/api/pages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, fileId: id }),
     })
     if (res.ok) {
       const d: any = await res.json().catch(() => ({}))
@@ -116,6 +116,10 @@ export default function FileDetailPage() {
 
   if (!file) return <div className="p-6">加载中…</div>
   const sheets = Array.isArray(file.sheets) ? file.sheets : []
+  // 页面（新增页面）对应的底层工作表就在这个文件里，标签栏里只按“页面”显示一次，
+  // 不能再把它的工作表也当成普通工作表列出来（否则同一个页会出现两个标签）
+  const pageSheetIds = new Set(pages.map((p: any) => p.sheetId).filter(Boolean))
+  const tabSheets = sheets.filter((s: any) => !pageSheetIds.has(s.id))
   const sheet = sheets.find((s: any) => s.id === sheetId)
   const page = pages.find(p => p.id === activePage)
   // 只有文件所有者本人可以编辑；管理员/超级管理员只能查看、筛选，不能改用户数据
@@ -137,7 +141,7 @@ export default function FileDetailPage() {
 
   const tabsBar = (
     <div className="flex gap-1.5 flex-wrap items-center rounded-xl border border-slate-200 bg-slate-50 p-2 text-[14px]">
-      {sheets.map((s: any) => (
+      {tabSheets.map((s: any) => (
         <button
           key={s.id}
           onClick={() => { setSheetId(s.id); setActivePage(null) }}

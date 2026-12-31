@@ -63,7 +63,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const user = await requireUser()
-    const { name } = await req.json()
+    const { name, fileId } = await req.json()
     if (!name) return Response.json({ error: '页面名不能为空' }, { status: 400 })
     const max = await prisma.sheetPage.aggregate({ _max: { sortOrder: true } })
     const ownerId = user.role === 'user' ? user.id : null
@@ -75,9 +75,30 @@ export async function POST(req: NextRequest) {
         columns: DEFAULT_COLUMNS as any,
       },
     })
-    await ensurePageSheet(page, ownerId)
-    const fresh = await prisma.sheetPage.findUnique({ where: { id: page.id } })
-    return Response.json({ page: fresh })
+    // 新增的页面直接存进“当前打开的这个文件”里（作为该文件的一个工作表），
+    // 不再单独建一个内部文件，文件列表里也就不会多出一个新文件。
+    const targetFileId = Number(fileId)
+    if (Number.isFinite(targetFileId) && targetFileId > 0) {
+      const targetFile = await prisma.excelFile.findFirst({
+        where: { id: targetFileId, deletedAt: null },
+        select: { id: true },
+      })
+      if (targetFile) {
+        const sheet = await prisma.excelSheet.create({
+          data: {
+            fileId: targetFile.id,
+            name,
+            columns: DEFAULT_COLUMNS as any,
+          },
+        })
+        await prisma.sheetPage.update({ where: { id: page.id }, data: { sheetId: sheet.id } })
+      }
+    }
+    // 没带 fileId（或文件不存在）时保持原来的兜底逻辑
+    const fresh = (await prisma.sheetPage.findUnique({ where: { id: page.id } })) || page
+    await ensurePageSheet(fresh, ownerId)
+    const saved = await prisma.sheetPage.findUnique({ where: { id: page.id } })
+    return Response.json({ page: saved })
   } catch (e: any) {
     return Response.json({ error: e?.message || '新增页面失败' }, { status: 500 })
   }
