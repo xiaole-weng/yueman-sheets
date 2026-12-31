@@ -367,6 +367,9 @@ export function SheetTable({
   const [editingCell, setEditingCell] = useState<{ rowId: number; colKey: string } | null>(null)
   const [editValue, setEditValue] = useState('')
   const [formulaDraft, setFormulaDraft] = useState<string | null>(null)
+  // “查看或编辑完整内容”框正在编辑的目标格：点别的单元格会先触发 blur 提交，
+  // 那时选区已经切到新格，必须写回原来那一格，否则内容会跑到刚点的单元格上去
+  const formulaTargetRef = useRef<{ rowId: number; colKey: string } | null>(null)
   const [summary, setSummary] = useState<{ label: string; sum: number | null; avg: number | null; count: number } | null>(null)
   const [pwLength, setPwLength] = useState(10)
   const [pwList, setPwList] = useState<string[]>([])
@@ -2182,7 +2185,15 @@ export function SheetTable({
     if (readOnly) return
     const colKey = selectedColRef.current || cols[0]?.key
     if (!colKey) return
-    const loanCol = cols.find(c => /下款日期|下款时间|放款日期|放款时间/.test(String(c.label || c.key || '')))
+    // 各用户的表头写法不统一（下款日期 / 下款时间 / 下款 / 放款…），
+    // 先按“含下款或放款、且不是金额类”找，再退回严格匹配，避免出现“找不到列”
+    const isLoanCol = (c: Col) => {
+      const name = String(c.label || c.key || '')
+      if (/金额|额度|本金|利息|利率/.test(name)) return false
+      return /下款|放款/.test(name)
+    }
+    const loanCol = cols.find(isLoanCol)
+      || cols.find(c => /下款日期|下款时间|放款日期|放款时间/.test(String(c.label || c.key || '')))
     if (!loanCol) { alert('没有找到“下款日期”列'); return }
     const targets: Row[] = []
     if (rangeSel) {
@@ -2905,9 +2916,14 @@ export function SheetTable({
 
   function commitFormulaEdit() {
     if (formulaDraft === null) return
-    const row = selectedRow != null ? allRows.find(r => r.id === selectedRow) : null
-    if (row && selectedCol && String(row.data[selectedCol] ?? '') !== formulaDraft) {
-      void saveCell(row, selectedCol, formulaDraft)
+    // 用“开始编辑时记住的那一格”写回，不用当前选区：点其它单元格时选区已经变了
+    const target = formulaTargetRef.current
+    formulaTargetRef.current = null
+    const rowId = target?.rowId ?? selectedRow
+    const colKey = target?.colKey ?? selectedCol
+    const row = rowId != null ? allRows.find(r => r.id === rowId) : null
+    if (row && colKey && String(row.data[colKey] ?? '') !== formulaDraft) {
+      void saveCell(row, colKey, formulaDraft)
     }
     setFormulaDraft(null)
   }
@@ -3692,6 +3708,11 @@ export function SheetTable({
           rows={2}
           value={formulaDraft ?? formulaValue}
           readOnly={readOnly || !formulaRow || !formulaCol}
+          onFocus={() => {
+            const rowId = selectedRowRef.current
+            const colKey = selectedColRef.current
+            formulaTargetRef.current = rowId != null && colKey ? { rowId, colKey } : null
+          }}
           onChange={e => setFormulaDraft(e.target.value)}
           onBlur={commitFormulaEdit}
           onKeyDown={e => {
