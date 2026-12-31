@@ -455,6 +455,13 @@ export function SheetTable({
   // 空白行录入“锁”：刚建好行的 id → 失效时间戳。在这段时间内，即使这一行不匹配当前的
   // 查找词/筛选条件也照样显示，避免“输入时闪一下就没了”（内容其实已经保存成功）。
   const lockedRowsRef = useRef<Map<number, number>>(new Map())
+  // 别人刚新录入的行：查看端（尤其管理员）在查找/筛选状态下也要能看到这些新行，
+  // 否则“用户刚填的一行在管理员那边永远不出现、只是闪一下”。只对新出现的行生效，60 秒后失效。
+  const remoteNewRowsRef = useRef<Map<number, number>>(new Map())
+  // 单元格级本地写锁：本机刚输入过的格子（行id → 列key → 内容/时间）。
+  // 原来行级 60 秒保护会把整行的远端改动一起丢掉（管理员看不到别人对同一行的修改）；
+  // 改成只锁“本机刚打过的格子”，同行的其它格子照常实时同步。
+  const localCellAtRef = useRef<Map<number, Map<string, { v: any; at: number }>>>(new Map())
   // 编辑中内容的推送节流
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
@@ -510,6 +517,36 @@ export function SheetTable({
   const longPressPointRef = useRef<{ x: number; y: number } | null>(null)
 
   rowsRef.current = rows
+
+  // 记录“这一格是本机刚输入的”，用于挡住远端旧快照把它盖回去
+  function markLocalCell(rowId: number, key: string, value: any) {
+    if (!Number.isFinite(rowId)) return
+    let map = localCellAtRef.current.get(rowId)
+    if (!map) { map = new Map(); localCellAtRef.current.set(rowId, map) }
+    map.set(key, { v: value, at: Date.now() })
+  }
+  // 取这一行里本机最近输入过的格子（默认 90 秒），过期的顺手清掉
+  function recentLocalCells(rowId: number, within = 90000): Record<string, any> | null {
+    const map = localCellAtRef.current.get(rowId)
+    if (!map) return null
+    const now = Date.now()
+    const out: Record<string, any> = {}
+    let any = false
+    map.forEach((item, key) => {
+      if (now - item.at < within) { out[key] = item.v; any = true } else map.delete(key)
+    })
+    if (!map.size) localCellAtRef.current.delete(rowId)
+    return any ? out : null
+  }
+  // 临时行（负数 id）被真实行替换时，把格子锁跟着迁过去，否则新建行后的输入照样会被旧快照盖掉
+  function migrateLocalCells(fromId: number, toId: number) {
+    const map = localCellAtRef.current.get(fromId)
+    if (!map) return
+    localCellAtRef.current.delete(fromId)
+    const target = localCellAtRef.current.get(toId) || new Map<string, { v: any; at: number }>()
+    map.forEach((item, key) => target.set(key, item))
+    localCellAtRef.current.set(toId, target)
+  }
 
   const colsApi = isPage && pageId ? `/api/pages/${pageId}` : `/api/sheets/${sheetId}`
   const columnsApi = `/api/sheets/${sheetId}/columns`
@@ -648,26 +685,40 @@ export function SheetTable({
         if (writeSeqRef.current === startWriteSeq) {
           // 数据没变的行复用原对象，避免每次刷新重建整表造成闪烁（版本号相同即可认为内容一致）
           const prevMap = new Map(rowsRef.current.map(row => [row.id, row]))
-          const merged = all.map(item => {
+          const nowTs = Date.now()
+          const localTemps = rowsRef.current.filter(r => r.id < 0 && !r.data?.__deleted)
+          const tempIndexes = new Set(localTemps.map(r => r.rowIndex))
+          const serverRows = tempIndexes.size ? all.filter(item => !tempIndexes.has(item.rowIndex)) : all
+          const merged = serverRows.map(item => {
             const old = prevMap.get(item.id)
             // 刚粘贴过的行：用本地内容，别被这次拉取里的旧快照盖掉（会闪一下旧内容）
             const pastedAt = recentPasteRef.current.get(item.id)
-            if (old && pastedAt && Date.now() - pastedAt < 20000) return old
+            if (old && pastedAt && nowTs - pastedAt < 20000) return old
             // 本机刚改过这一行：保存请求可能还在路上，服务端这份还是改之前的内容。
             // 直接拿它覆盖会让刚输入的文字/刚清除的行“先闪回旧样子、过一会儿才变回来”。
             // 这里不看版本号：本机乐观版本号可能落后于服务端，用版本号判断会把刚输入的内容盖掉。
             const editedAt = localEditAtRef.current.get(item.id)
-            if (old && editedAt && Date.now() - editedAt < 60000) return old
+            if (old && editedAt && nowTs - editedAt < 60000) return old
+            // 本机刚输入过的格子，服务端这份还带着旧值：按格盖回本机内容，避免闪一下变旧/变空
+            const lockedCells = item.data?.__deleted ? null : recentLocalCells(item.id)
+            if (lockedCells) return { ...item, data: { ...item.data, ...lockedCells } }
             if (old && old.rowIndex === item.rowIndex && old.version === item.version) return old
             return item
           })
-          // 正在录入的空白行（负数临时行）服务端还没有这一行：整表刷新绝不能把它丢掉，
-          // 否则“空白行刚打的内容闪一下就没了”。这里把它锁住原样保留（服务端已有同号真实行时才丢弃）。
-          const realIndexes = new Set(all.map(item => item.rowIndex))
-          const localTemps = rowsRef.current.filter(r =>
-            r.id < 0 && !r.data?.__deleted && !realIndexes.has(r.rowIndex))
-          const finalRows = localTemps.length
-            ? merged.concat(localTemps).sort((a, b) => a.rowIndex - b.rowIndex)
+          // 本机正在录入的临时行（负数行号）和本机刚建好、服务端这份快照里还没出现的行，
+          // 都不能被整表刷新丢掉（否则“刚输入的内容闪一下就没了”）。
+          // 临时行按行号占位，服务端这份里同号的那条就是它刚建好的真实行（可能还是旧快照），
+          // 上面的 serverRows 已经把它排除，这里保留本机临时行，避免同一行显示两遍或内容被旧快照覆盖。
+          const serverIds = new Set(all.map(item => item.id))
+          const keptLocal = rowsRef.current.filter(r => {
+            if (r.id <= 0 || r._blank || r.data?.__deleted || serverIds.has(r.id)) return false
+            const editedAt = localEditAtRef.current.get(r.id)
+            if (editedAt && nowTs - editedAt < 60000) return true
+            const lockUntil = lockedRowsRef.current.get(r.id)
+            return Boolean(lockUntil && nowTs < lockUntil)
+          })
+          const finalRows = keptLocal.length || localTemps.length
+            ? merged.concat(keptLocal, localTemps).sort((a, b) => a.rowIndex - b.rowIndex)
             : merged
           updateRows(finalRows)
         }
@@ -821,6 +872,7 @@ export function SheetTable({
 
   function applyChangedRows(changed: any[]) {
     if (!changed.length) return
+    const beforeIds = new Set(rowsRef.current.map(row => row.id))
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
     let touched = false
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
@@ -834,16 +886,22 @@ export function SheetTable({
       touched = true
       let replacedRenderKey: number | undefined
       const existing = byId.get(item.id)
-      // 本机刚改过这一行：只认本机内容，不接受远端整行快照覆盖（含版本号回传），
-      // 这样“保存回包”永远不会把屏幕上已经显示的内容再刷一遍，消除输入瞬间的闪烁
+      // 本机刚改过这一行：以前是整行丢弃，结果别人对同一行其它格子的修改也一起丢了
+      // （管理员那边就是“改了没同步”）。现在只保护本机刚输入/刚清空的那几格，
+      // 整行被本机删除时仍然以本机为准（删除不能被旧快照救回来）。
+      let incomingData: Record<string, any> = item.data
       const localEditedAt = localEditAtRef.current.get(item.id)
-      if (localEditedAt && Date.now() - localEditedAt < 60000) return
+      if (localEditedAt && Date.now() - localEditedAt < 60000) {
+        if (existing?.data?.__deleted) return
+        const lockedCells = recentLocalCells(item.id)
+        if (lockedCells) incomingData = { ...item.data, ...lockedCells }
+      }
       // 本地版本更新时忽略（避免旧数据把刚编辑的内容盖回去）；版本相同但内容确实变了（批量保存/填色）则要更新
       if (existing) {
         // 删除/清空必须无条件生效：本机版本号万一比服务端高，也不能把已删除的行继续留在屏幕上
-        const incomingDeleted = Boolean(item.data?.__deleted)
+        const incomingDeleted = Boolean(incomingData?.__deleted)
         if (!incomingDeleted && existing.version > item.version) return
-        if (existing.version === item.version && JSON.stringify(existing.data) === JSON.stringify(item.data)) return
+        if (existing.version === item.version && JSON.stringify(existing.data) === JSON.stringify(incomingData)) return
       }
       if (!existing || existing.rowIndex !== item.rowIndex) orderChanged = true
       // 本地刚粘贴/新建的临时行（负数 id）已经把内容显示在同一个行位置，
@@ -863,14 +921,16 @@ export function SheetTable({
               localEditAtRef.current.delete(tempId)
               localEditAtRef.current.set(item.id, tempEdited)
             }
+            migrateLocalCells(tempId, item.id)
             byId.delete(tempId)
             break
           }
         }
       }
+      const finalData = mergedTempData ? { ...incomingData, ...mergedTempData } : incomingData
       byId.set(item.id, existing
-        ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
-        : { id: item.id, rowIndex: item.rowIndex, data: mergedTempData ? { ...item.data, ...mergedTempData } : item.data, version: item.version, _renderKey: replacedRenderKey })
+        ? { ...existing, data: finalData, version: item.version, rowIndex: item.rowIndex }
+        : { id: item.id, rowIndex: item.rowIndex, data: finalData, version: item.version, _renderKey: replacedRenderKey })
     })
     if (!touched) return
     // 别人改动过的行，本机一律先“置顶显示”：即使当前有查找/筛选条件、这一行不匹配，
@@ -880,14 +940,28 @@ export function SheetTable({
     // 原本不匹配当前查找条件的行，数据照常更新但不再被强行插进视图 ——
     // 否则管理员开着查找时，别人的改动会把不相关的行塞进结果里，用户端也会因此闪出不相关的内容
     const visibleBefore = new Set<number>()
+    // 复用筛选结果缓存：每次推送都重算整张表会明显卡顿，这里只算新出现的行
+    const passCache = passCacheRef.current.map
     rowsRef.current.forEach(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return
-      if (passesFilters(r)) visibleBefore.add(r.id)
+      let ok = passCache.get(r)
+      if (ok === undefined) { ok = passesFilters(r); passCache.set(r, ok) }
+      if (ok) visibleBefore.add(r.id)
     })
     const pinIds: number[] = []
+    const remoteNewUntil = Date.now() + 60000
     changed.forEach((item: any) => {
       const id = Number(item?.id)
-      if (Number.isFinite(id) && id > 0 && visibleBefore.has(id)) pinIds.push(id)
+      if (!Number.isFinite(id) || id <= 0) return
+      if (item?.data?.__deleted) return
+      // 别人刚新录入的行（本机之前没有这一行）：不管当前查找/筛选条件是否匹配都要显示出来，
+      // 否则用户刚填的一行在管理员那边永远看不到，看起来就是“没有同步、闪一下就没了”
+      if (!beforeIds.has(id)) {
+        pinIds.push(id)
+        remoteNewRowsRef.current.set(id, remoteNewUntil)
+        return
+      }
+      if (visibleBefore.has(id)) pinIds.push(id)
     })
     if (pinIds.length) {
       setPinnedIds(prev => {
@@ -1324,6 +1398,8 @@ export function SheetTable({
     // 日期列只输入月/日时，自动补全为完整年月日再保存
     const label = cols.find(c => c.key === key)?.label || ''
     if (/日期|时间|出生|生日|下款|结束|收款|还款|期限|年份/.test(label)) value = normalizeDateInput(value)
+    // 锁住这一格：远端推送/整表刷新带回的旧快照不能把它盖回去（本机丢、管理员有）
+    markLocalCell(row.id, key, value)
     const prevSnapshot = rowsRef.current
     // 状态列下拉等不经过 startCellEdit 的保存路径，这里同样把该行固定显示，避免被筛选条件筛掉后“变空再出现”
     setPinnedIds(prev => {
@@ -1354,6 +1430,7 @@ export function SheetTable({
         // 表现就是“本机闪一下丢了、管理员那边却有”。
         const realId = tempToRealRef.current.get(row.id)
         if (realId) {
+          markLocalCell(realId, key, value)
           const alive = rowsRef.current.some(r => r.id === realId)
           if (alive) {
             updateRows(rowsRef.current.map(r => r.id === realId ? { ...r, data: { ...r.data, [key]: value } } : r))
@@ -1430,6 +1507,8 @@ export function SheetTable({
           // 记住“临时行 → 真实行”的对应关系，并让编辑状态的指向跟着换过去：
           // 建行期间用户还在这一格继续打字，提交时必须按真实行 id 找到这一行，否则内容会丢
           tempToRealRef.current.set(row.id, realRow.id)
+          // 格子锁也要跟到真实行 id 上，否则建行后这一格立刻能被旧快照盖掉
+          migrateLocalCells(row.id, realRow.id)
           // “本机刚改过”的登记也要跟到真实行上：否则新行的保护只挂在临时 id 上，
           // 建行后实时同步/整表刷新可以随意用服务端的旧快照覆盖这一行，
           // 表现就是“新录入的内容闪一下就空了”
@@ -1604,14 +1683,25 @@ export function SheetTable({
     }
   }
 
+  // 行状态、日期显示结果都按行对象/内容缓存：整表重渲染时每个格子都会调用，
+  // 原先每格都要把整行列扫一遍、再跑一遍正则，格子多的时候明显卡顿
+  const rowStatusCacheRef = useRef<WeakMap<Row, string>>(new WeakMap())
+  const displayCacheRef = useRef<Map<string, string>>(new Map())
+  useEffect(() => { rowStatusCacheRef.current = new WeakMap(); displayCacheRef.current.clear() }, [cols])
+
   function rowStatusOf(row: Row): string {
+    const cache = rowStatusCacheRef.current
+    const hit = cache.get(row)
+    if (hit !== undefined) return hit
     const direct = String(row.data['col_status'] ?? '').trim()
-    if (STATUS_EMOJIS.has(direct)) return direct
+    if (STATUS_EMOJIS.has(direct)) { cache.set(row, direct); return direct }
+    let found = ''
     for (const c of cols) {
       const v = String(row.data[c.key] ?? '').trim()
-      if (STATUS_EMOJIS.has(v)) return v
+      if (STATUS_EMOJIS.has(v)) { found = v; break }
     }
-    return ''
+    cache.set(row, found)
+    return found
   }
 
   function rowStyle(row: Row): React.CSSProperties {
@@ -1635,18 +1725,24 @@ export function SheetTable({
   }
 
   function displayValue(key: string, v: any) {
+    if (typeof v !== 'string' || !v.trim()) return v ?? ''
     // 年份只按列设置，未开启的日期列始终隐藏年份（单/双位月日都能识别）
     const showColumnYear = yearCols[key] === true
-    if (typeof v === 'string' && v.trim()) {
-      const text = v.trim()
-      const p = parseDate(text)
-      if (p && p.d != null && /^\s*\d{1,4}\s*[\/\-年月.]/.test(text)) {
-        const mm = String(p.mo).padStart(2, '0')
-        const dd = String(p.d).padStart(2, '0')
-        return showColumnYear ? `${p.y}/${mm}/${dd}` : `${mm}/${dd}`
-      }
+    const cache = displayCacheRef.current
+    const cacheKey = `${showColumnYear ? '1' : '0'}|${key}|${v}`
+    const cached = cache.get(cacheKey)
+    if (cached !== undefined) return cached
+    let out: string = v
+    const text = v.trim()
+    const p = parseDate(text)
+    if (p && p.d != null && /^\s*\d{1,4}\s*[\/\-年月.]/.test(text)) {
+      const mm = String(p.mo).padStart(2, '0')
+      const dd = String(p.d).padStart(2, '0')
+      out = showColumnYear ? `${p.y}/${mm}/${dd}` : `${mm}/${dd}`
     }
-    return v ?? ''
+    if (cache.size > 8000) cache.clear()
+    cache.set(cacheKey, out)
+    return out
   }
 
   // 统一筛选判定；skipKey 用于“该列自身筛选不参与”的场景
@@ -1766,6 +1862,7 @@ export function SheetTable({
       pinsQueryRef.current = query
       // 换了查找词：上一轮登记过的“刚录入行”立即作废，避免旧行被闪出来
       lockedRowsRef.current.clear()
+      remoteNewRowsRef.current.clear()
     }
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
@@ -1773,6 +1870,10 @@ export function SheetTable({
       // 否则在查找框里填空白行时，行一建好就因为不匹配查找词被立刻收起，看起来就是“闪一下、内容没了”
       const lockedUntil = lockedRowsRef.current.get(r.id)
       if (lockedUntil && Date.now() < lockedUntil) return true
+      // 别人刚新录入的行（60 秒内）：查找/筛选状态下也临时显示，
+      // 否则用户刚填的一行在管理员那边看不到，看起来就是“没同步、闪一下没了”
+      const remoteUntil = remoteNewRowsRef.current.get(r.id)
+      if (remoteUntil && Date.now() < remoteUntil) return true
       if (query.trim()) return pass(r)
       return (pinsValid && pinnedIds.has(r.id)) || pass(r)
     })
@@ -2024,7 +2125,7 @@ export function SheetTable({
       const data = { ...r.data }
       for (let ci = c1; ci <= c2; ci++) {
         const col = cols[ci]
-        if (col) data[col.key] = ''
+        if (col) { data[col.key] = ''; markLocalCell(r.id, col.key, '') }
       }
       // 整行内容被清空后直接删除该行，不再留下空行占着行号
       if (cols.every(col => String(data[col.key] ?? '').trim() === '')) data.__deleted = true
@@ -3287,6 +3388,13 @@ export function SheetTable({
     // 让刚粘上的内容先闪一下旧内容再变回来
     affected.forEach(id => localEditAtRef.current.set(id, Date.now()))
     affected.forEach(id => recentPasteRef.current.set(id, Date.now()))
+    // 粘贴的每一格都上“格子锁”：行级保护只到 20 秒，过了之后旧快照回传仍可能把内容盖掉
+    payload.forEach(p => {
+      if (!p.id) return
+      cols.forEach(c => {
+        if (Object.prototype.hasOwnProperty.call(p.data, c.key)) markLocalCell(p.id, c.key, p.data[c.key])
+      })
+    })
 
     const queue = chunk(payload, 100).map(batch => async () => {
       const res = await fetch('/api/rows/batch', {
@@ -3309,6 +3417,8 @@ export function SheetTable({
         if (!saved) return
         usedRealIds.add(saved.id)
         replacements.set(item.tempId, saved)
+        // 粘贴时新建的临时行换成真实行：格子锁跟着迁过去
+        migrateLocalCells(item.tempId, saved.id)
       })
       if (replacements.size) {
         replacements.forEach(row => { affected.add(row.id); recentPasteRef.current.set(row.id, Date.now()) })
@@ -4474,14 +4584,14 @@ export function SheetTable({
             </div>
             <div className="mt-2 grid grid-cols-4 gap-1.5 text-[12px] leading-tight">
               <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>插入日期 {new Date().getMonth() + 1}/{new Date().getDate()}</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(6)}>下款日期+6</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(7)}>下款日期+7</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>{new Date().getMonth() + 1}/{new Date().getDate()}</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(6)}>日期+6</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(7)}>日期+7</button>}
               {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
-              {!readOnly && <button className="rounded-xl bg-red-50 px-2 py-2 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除内容</button>}
-              {!readOnly && <button className="rounded-xl bg-blue-600 px-2 py-2 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改内容</button>}
+              {!readOnly && <button className="rounded-xl bg-red-50 px-2 py-2 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除</button>}
+              {!readOnly && <button className="rounded-xl bg-blue-600 px-2 py-2 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改</button>}
+              <button className="rounded-xl bg-slate-50 px-2 py-2 font-medium text-slate-400 active:bg-slate-100" onClick={() => setActionMenu(null)}>取消</button>
             </div>
-            <button className="mt-2 w-full rounded-lg py-1.5 text-xs text-slate-400" onClick={() => setActionMenu(null)}>取消</button>
           </div>
         </div>
       )}
