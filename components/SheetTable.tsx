@@ -3671,6 +3671,8 @@ export function SheetTable({
         </div>
       )}
       </div>
+      {/* 统计条：独立组件，只读数据，不影响表格的输入与同步 */}
+      <WorkbookStats rows={rows as any} cols={cols as any} />
       {tabsSlot}
       <div className="toolbar flex items-center gap-2 flex-wrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm">
         <input value={query} onFocus={() => { queryFocusRef.current = true }} onBlur={() => { queryFocusRef.current = false }} onChange={e => handleQueryChange(e.target.value)} placeholder="查找全部内容（自动清除筛选）" className="w-56 rounded-md border border-slate-300 px-3 py-1.5 text-[14px] outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
@@ -3771,9 +3773,6 @@ export function SheetTable({
           </div>
         </div>
       )}
-
-      {/* 统计条：独立组件，只读数据，不影响表格的输入与同步 */}
-      <WorkbookStats rows={rows as any} cols={cols as any} />
 
       <div
         ref={boxRef}

@@ -178,47 +178,51 @@ export default function WorkbookStats({ rows, cols }: { rows: StatRow[]; cols: S
     setStatDay(`${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`)
   }
 
-  function card(label: string, value: string, tone: string, valueTone: string, onShift?: (delta: number) => void) {
+  // sub 用于把日期单独放一行（卡片窄、字号放大后同一行会截断）
+  function card(label: string, value: string, tone: string, valueTone: string, onShift?: (delta: number) => void, sub?: string) {
     return (
-      <div className={`flex min-w-0 flex-col rounded-lg border border-slate-100 ${tone} px-2 py-1`}>
-        <span className="flex items-center justify-between gap-1 text-[11px] leading-tight text-slate-500">
-          <span className="truncate">{label}</span>
+      <div className={`flex min-w-0 flex-col rounded-lg border border-slate-100 ${tone} px-2 py-1.5`}>
+        <span className="flex items-start justify-between gap-1 text-[14px] leading-tight text-slate-500">
+          <span className="min-w-0">
+            <span className="block break-words">{label}</span>
+            {sub && <span className="block break-words text-[14px] leading-tight">{sub}</span>}
+          </span>
           {onShift && (
-            <span className="flex shrink-0 flex-col leading-[8px]">
-              <button type="button" onClick={() => onShift(1)} className="text-[8px] text-slate-400 hover:text-blue-600" title="下一个">▲</button>
-              <button type="button" onClick={() => onShift(-1)} className="text-[8px] text-slate-400 hover:text-blue-600" title="上一个">▼</button>
+            <span className="flex shrink-0 flex-col leading-[10px]">
+              <button type="button" onClick={() => onShift(1)} className="text-[10px] text-slate-400 hover:text-blue-600" title="下一个">▲</button>
+              <button type="button" onClick={() => onShift(-1)} className="text-[10px] text-slate-400 hover:text-blue-600" title="上一个">▼</button>
             </span>
           )}
         </span>
-        <span className={`truncate text-[15px] font-semibold tabular-nums leading-tight ${valueTone}`}>{value}</span>
+        <span className={`truncate text-[16px] font-semibold tabular-nums leading-tight ${valueTone}`}>{value}</span>
       </div>
     )
   }
 
   return (
-    <div className="grid grid-cols-12 gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[14px] shadow-sm">
+    <div className="grid min-h-[72px] grid-cols-12 gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 text-[14px] shadow-sm">
       {card('人数', String(stats.principalCount), 'bg-slate-50', 'text-slate-800')}
-      <div className="flex min-w-0 flex-col rounded-lg border border-slate-100 bg-rose-50 px-2 py-1">
-        <span className="truncate text-[11px] leading-tight text-slate-500">费用</span>
+      <div className="flex min-w-0 flex-col rounded-lg border border-slate-100 bg-rose-50 px-2 py-1.5">
+        <span className="block break-words text-[14px] leading-tight text-slate-500">费用</span>
         <input
           value={fee}
           onChange={e => setFee(e.target.value)}
           onKeyDown={e => e.stopPropagation()}
           placeholder="0"
           inputMode="decimal"
-          className="w-full bg-transparent text-[15px] font-semibold leading-tight tabular-nums text-rose-700 outline-none"
+          className="w-full bg-transparent text-[16px] font-semibold leading-tight tabular-nums text-rose-700 outline-none"
         />
       </div>
       {card('总本金', money(stats.principalSum), 'bg-slate-50', 'text-slate-800')}
-      {card(`本金（${stats.dayLabel}下款）`, money(stats.principalDay), 'bg-emerald-50', 'text-emerald-700', shiftDay)}
-      {card(`总利润（${stats.monthLabel}收款）`, money(stats.profitMonth), 'bg-blue-50', 'text-blue-700', shiftMonth)}
-      {card(`纯利润（${stats.monthLabel}）`, money(stats.profitMonth - stats.overdueMonth - feeNum), 'bg-indigo-50', 'text-indigo-700')}
-      {card(`利润（${stats.dayLabel}收款）`, money(stats.profitToday), 'bg-blue-50', 'text-blue-700', shiftDay)}
-      {card(`总逾期（${stats.monthLabel}收款）`, money(stats.overdueMonth), 'bg-amber-50', 'text-amber-700', shiftMonth)}
-      {card(`总佣金（${stats.monthLabel}下款）`, money(stats.commissionMonth), 'bg-violet-50', 'text-violet-700', shiftMonth)}
-      {card(`佣金（${stats.dayLabel}下款）`, money(stats.commissionDay), 'bg-violet-50', 'text-violet-700', shiftDay)}
-      {card(`总复租（${stats.monthLabel}下款）`, money(stats.rerentMonth), 'bg-teal-50', 'text-teal-700', shiftMonth)}
-      {card(`复租（${stats.dayLabel}下款）`, money(stats.rerentDay), 'bg-teal-50', 'text-teal-700', shiftDay)}
+      {card('本金', money(stats.principalDay), 'bg-emerald-50', 'text-emerald-700', shiftDay, `${stats.dayLabel} 下款`)}
+      {card('总利润', money(stats.profitMonth), 'bg-blue-50', 'text-blue-700', shiftMonth, `${stats.monthLabel} 收款`)}
+      {card('纯利润', money(stats.profitMonth - stats.overdueMonth - feeNum - stats.commissionMonth), 'bg-indigo-50', 'text-indigo-700', undefined, stats.monthLabel)}
+      {card('利润', money(stats.profitToday), 'bg-blue-50', 'text-blue-700', shiftDay, `${stats.dayLabel} 收款`)}
+      {card('总逾期', money(stats.overdueMonth), 'bg-amber-50', 'text-amber-700', shiftMonth, `${stats.monthLabel} 收款`)}
+      {card('总佣金', money(stats.commissionMonth), 'bg-violet-50', 'text-violet-700', shiftMonth, `${stats.monthLabel} 下款`)}
+      {card('佣金', money(stats.commissionDay), 'bg-violet-50', 'text-violet-700', shiftDay, `${stats.dayLabel} 下款`)}
+      {card('总复租', money(stats.rerentMonth), 'bg-teal-50', 'text-teal-700', shiftMonth, `${stats.monthLabel} 下款`)}
+      {card('复租', money(stats.rerentDay), 'bg-teal-50', 'text-teal-700', shiftDay, `${stats.dayLabel} 下款`)}
     </div>
   )
 }
