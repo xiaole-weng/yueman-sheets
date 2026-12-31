@@ -2175,6 +2175,60 @@ export function SheetTable({
     }
   }
 
+  // 右键“下款日期+6 / +7”：读取所选行“下款日期”列已填的日期，往后推 6 / 7 天写进当前单元格。
+  // 写入的是固定文本日期（含年份），第二天再打开也不会变。
+  async function insertLoanDateOffset(days: number) {
+    setActionMenu(null)
+    if (readOnly) return
+    const colKey = selectedColRef.current || cols[0]?.key
+    if (!colKey) return
+    const loanCol = cols.find(c => /下款日期|下款时间|放款日期|放款时间/.test(String(c.label || c.key || '')))
+    if (!loanCol) { alert('没有找到“下款日期”列'); return }
+    const targets: Row[] = []
+    if (rangeSel) {
+      const r1 = Math.min(rangeSel.rowA, rangeSel.rowB)
+      const r2 = Math.max(rangeSel.rowA, rangeSel.rowB)
+      for (let i = r1; i <= r2; i++) {
+        const row = allRows[i]
+        if (row && !row._blank) targets.push(row)
+      }
+    } else if (selectedRowRef.current != null) {
+      const row = allRows.find(item => item.id === selectedRowRef.current)
+      if (row && !row._blank) targets.push(row)
+    }
+    if (!targets.length) return
+    const updates = new Map<number, string>()
+    for (const row of targets) {
+      const p = parseDate(String(row.data[loanCol.key] ?? ''))
+      if (!p) continue
+      const d = new Date(p.y, p.mo - 1, p.d ?? 1)
+      d.setDate(d.getDate() + days)
+      updates.set(row.id, `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`)
+    }
+    if (!updates.size) { alert(`所选行的“${loanCol.label || loanCol.key}”里没有可用的日期`); return }
+    writeSeqRef.current += 1
+    const prev = rowsRef.current
+    const ids = new Set(updates.keys())
+    const undoItem = pushUndoSnapshot(prev)
+    const nextRows = prev.map(row => ids.has(row.id) ? { ...row, data: { ...row.data, [colKey]: updates.get(row.id)! } } : row)
+    updateRows(nextRows)
+    setPinnedIds(p => new Set([...p, ...ids]))
+    await logSheetHistory('insert-date', prev, nextRows, ids, undoItem)
+    savingRef.current += 1
+    try {
+      const payload = nextRows.filter(row => ids.has(row.id)).map(row => ({ id: row.id, data: row.data }))
+      for (const batch of chunk(payload, 100)) {
+        await fetch('/api/rows/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheetId, rows: batch, reason: 'insert-date' }),
+        })
+      }
+    } finally {
+      savingRef.current = Math.max(0, savingRef.current - 1)
+    }
+  }
+
   async function applyColor(type: 'font' | 'bg', color: string) {
     if (readOnly) return
     const targetIds = new Set<number>()
@@ -3626,6 +3680,8 @@ export function SheetTable({
           )}
         </div>
       )}
+      {/* 统计条：独立组件，只读数据，不影响表格的输入与同步 */}
+      <WorkbookStats rows={rows as any} cols={cols as any} />
       <div className={isPage ? '' : 'grid gap-3 lg:grid-cols-2'}>
       <div className="order-1 flex items-center gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-white to-slate-50 px-4 py-3 shadow-sm">
         <div className="w-36 shrink-0">
@@ -3694,8 +3750,6 @@ export function SheetTable({
         </div>
       )}
       </div>
-      {/* 统计条：独立组件，只读数据，不影响表格的输入与同步 */}
-      <WorkbookStats rows={rows as any} cols={cols as any} />
       {tabsSlot}
       <div className="toolbar flex items-center gap-2 flex-wrap rounded-xl border border-slate-200 bg-white px-3 py-2 text-[14px] shadow-sm">
         <input value={query} onFocus={() => { queryFocusRef.current = true }} onBlur={() => { queryFocusRef.current = false }} onChange={e => handleQueryChange(e.target.value)} placeholder="查找全部内容（自动清除筛选）" className="w-56 rounded-md border border-slate-300 px-3 py-1.5 text-[14px] outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
@@ -4365,6 +4419,8 @@ export function SheetTable({
             <div className="mt-2 grid grid-cols-2 gap-2 text-[14px]">
               <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
               {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>插入日期 {new Date().getMonth() + 1}/{new Date().getDate()}</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(6)}>下款日期+6</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(7)}>下款日期+7</button>}
               {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
               {!readOnly && <button className="rounded-xl bg-red-50 px-3 py-3 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除内容</button>}
               {!readOnly && <button className="rounded-xl bg-blue-600 px-3 py-3 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改内容</button>}

@@ -188,9 +188,9 @@ export default function WorkbookStats({ rows, cols }: { rows: StatRow[]; cols: S
             {sub && <span className="block break-words text-[14px] leading-tight">{sub}</span>}
           </span>
           {onShift && (
-            <span className="flex shrink-0 flex-col leading-[10px]">
-              <button type="button" onClick={() => onShift(1)} className="text-[10px] text-slate-400 hover:text-blue-600" title="下一个">▲</button>
-              <button type="button" onClick={() => onShift(-1)} className="text-[10px] text-slate-400 hover:text-blue-600" title="上一个">▼</button>
+            <span className="flex shrink-0 flex-col leading-[13px]">
+              <button type="button" onClick={() => onShift(1)} className="text-[14px] text-red-600 hover:text-red-700" title="下一个">▲</button>
+              <button type="button" onClick={() => onShift(-1)} className="text-[14px] text-red-600 hover:text-red-700" title="上一个">▼</button>
             </span>
           )}
         </span>
