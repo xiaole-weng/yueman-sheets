@@ -452,6 +452,9 @@ export function SheetTable({
   // 粘贴去重：同一次粘贴动作可能被多个事件入口（单元格输入框 / 容器 / 全局监听）重复触发，
   // 新建行的情况下重复提交会让服务端真的插入两条一模一样的行 —— 界面上就是“粘贴出两行”
   const lastPasteRef = useRef<{ sig: string; at: number }>({ sig: '', at: 0 })
+  // 粘贴正在新建的行号：这些行号上的服务端新行就是本次粘贴建出来的，
+  // 实时推送先到时也要按“本机的这一笔”认领，不能因为内容比对不上就让临时行和真实行同时留着（重复一行）
+  const pasteCreatingRef = useRef<Set<number>>(new Set())
   // 空白行录入“锁”：刚建好行的 id → 失效时间戳。在这段时间内，即使这一行不匹配当前的
   // 查找词/筛选条件也照样显示，避免“输入时闪一下就没了”（内容其实已经保存成功）。
   const lockedRowsRef = useRef<Map<number, number>>(new Map())
@@ -701,12 +704,16 @@ export function SheetTable({
           // 数据没变的行复用原对象，避免每次刷新重建整表造成闪烁（版本号相同即可认为内容一致）
           const prevMap = new Map(rowsRef.current.map(row => [row.id, row]))
           const nowTs = Date.now()
-          const localTemps = rowsRef.current.filter(r => r.id < 0 && !r.data?.__deleted)
-          const tempIndexes = new Set(localTemps.map(r => r.rowIndex))
+          const localTempsAll = rowsRef.current.filter(r => r.id < 0 && !r.data?.__deleted)
+          const serverIndexesAll = new Set(all.map(item => item.rowIndex))
+          // 正在编辑的空白临时行必须保留（否则打字时行会消失）；粘贴的临时行只要服务端已经有同号行
+          // 就以服务端那条为准，否则残留一份和真实行同时显示，就是“多出一行”
+          const localTemps = localTempsAll.filter(r => r._blank || !serverIndexesAll.has(r.rowIndex))
+          const tempIndexes = new Set(localTemps.filter(r => r._blank).map(r => r.rowIndex))
           const serverRows = tempIndexes.size
             ? all.filter(item => {
               if (!tempIndexes.has(item.rowIndex)) return true
-              const temp = localTemps.find(t => t.rowIndex === item.rowIndex)
+              const temp = localTemps.find(t => t._blank && t.rowIndex === item.rowIndex)
               // 同号且内容对得上：就是本机这笔临时行建出来的，保留本机临时行（内容更新）、跳过服务端旧快照；
               // 内容对不上说明行号被别的行占了，服务端这条照常保留
               return !temp || !sameRowContent(temp, item)
@@ -934,7 +941,7 @@ export function SheetTable({
         for (const [tempId, tempRow] of byId) {
           // 行号相同 + 内容对得上才算“本机这笔临时行”：
           // 只看行号的话，别人占了同一个行号时会把本机的粘贴行换成别人的行，随后又多出一条重复行
-          if (tempId < 0 && tempRow.rowIndex === item.rowIndex && sameRowContent(tempRow, item)) {
+          if (tempId < 0 && tempRow.rowIndex === item.rowIndex && (sameRowContent(tempRow, item) || pasteCreatingRef.current.has(item.rowIndex))) {
             // 沿用临时行的渲染 key，让这一行原地替换（不重建 DOM，不闪）
             replacedRenderKey = tempRow._renderKey ?? tempId
             // 临时行里可能已经有本机刚输入、而服务端这份快照还没有的格子：
@@ -2325,6 +2332,8 @@ export function SheetTable({
     const ids = new Set(targets.map(row => row.id))
     const undoItem = pushUndoSnapshot(prev)
     const nextRows = prev.map(row => ids.has(row.id) ? { ...row, data: { ...row.data, [colKey]: text } } : row)
+    // 锁住刚插入的日期格子：保存期间回传的旧快照不能把它刷回空白（闪一下）
+    ids.forEach(id => { localEditAtRef.current.set(id, Date.now()); markLocalCell(id, colKey, text) })
     updateRows(nextRows)
     setPinnedIds(p => new Set([...p, ...ids]))
     await logSheetHistory('insert-date', prev, nextRows, ids, undoItem)
@@ -2387,6 +2396,8 @@ export function SheetTable({
     const ids = new Set(updates.keys())
     const undoItem = pushUndoSnapshot(prev)
     const nextRows = prev.map(row => ids.has(row.id) ? { ...row, data: { ...row.data, [colKey]: updates.get(row.id)! } } : row)
+    // 同上：插入的日期先锁住，旧快照回传时不会把它刷回空白
+    updates.forEach((text, id) => { localEditAtRef.current.set(id, Date.now()); markLocalCell(id, colKey, text) })
     updateRows(nextRows)
     setPinnedIds(p => new Set([...p, ...ids]))
     await logSheetHistory('insert-date', prev, nextRows, ids, undoItem)
@@ -3380,6 +3391,7 @@ export function SheetTable({
     const rowPositions = new Map(prev.map((row, index) => [row.id, index]))
     let nextRowIndex = prev.reduce((max, row) => Math.max(max, row.rowIndex), 0) + 1
     let tempId = -Date.now()
+    const pasteRowIndexes: number[] = []
     const payload: Array<{ id: number | null; data: Record<string, any>; tempId?: number; rowIndex?: number }> = []
     for (let i = 0; i < matrix.length; i++) {
       const targetRow = allRows[rowStart + i]
@@ -3406,11 +3418,14 @@ export function SheetTable({
         const localRowIndex = nextRowIndex++
         existingRows.push({ id: tempId, rowIndex: localRowIndex, data, version: 0 })
         payload.push({ id: null, data, tempId, rowIndex: localRowIndex })
+        pasteRowIndexes.push(localRowIndex)
         tempId--
       }
     }
 
     updateRows(existingRows)
+    // 登记“这些行号是本次粘贴正在新建的”：实时推送先到时也按本机这笔临时行认领
+    pasteRowIndexes.forEach(idx => pasteCreatingRef.current.add(idx))
     const affected = new Set<number>()
     for (const p of payload) if (p.id) affected.add(p.id)
     // 粘贴后不再把这些行“临时保留显示”：以前这么做过，结果查找 B 时会把之前查找 A 时粘贴的行
@@ -3482,17 +3497,19 @@ export function SheetTable({
         if (job) await job()
       }
     })).then(() => {
+      pasteRowIndexes.forEach(idx => pasteCreatingRef.current.delete(idx))
       // 收尾：粘贴新建的临时行如果服务端已经有同内容真实行（回包映射漏了/被实时推送先替换），
       // 把残留的临时行清掉，否则界面上会多出重复的一行
       const list = rowsRef.current
-      const realRows = list.filter(r => r.id > 0 && !r._blank)
+      const realIndexes = new Set(list.filter(r => r.id > 0 && !r._blank).map(r => r.rowIndex))
       const cleaned = list.filter(r =>
         !(r.id < 0 && !r._blank && !r.data?.__deleted &&
-          realRows.some(real => real.rowIndex === r.rowIndex && sameRowContent(r, real))))
+          realIndexes.has(r.rowIndex)))
       if (cleaned.length !== list.length) updateRows(cleaned)
       return logSheetHistory('paste', prev, rowsRef.current, affected, undoItem)
     }).catch((e: any) => {
       updateRows(prev)
+      pasteRowIndexes.forEach(idx => pasteCreatingRef.current.delete(idx))
       alert(e?.message || '粘贴保存失败，请重试')
     }).finally(() => {
       savingRef.current = Math.max(0, savingRef.current - 1)
