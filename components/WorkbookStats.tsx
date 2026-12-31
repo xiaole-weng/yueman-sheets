@@ -182,7 +182,7 @@ export default function WorkbookStats({ rows, cols }: { rows: StatRow[]; cols: S
   function card(label: string, value: string, tone: string, valueTone: string, onShift?: (delta: number) => void, sub?: string) {
     return (
       <div className={`flex min-w-0 flex-col rounded-lg border border-slate-100 ${tone} px-2 py-1.5`}>
-        <span className="flex items-start justify-between gap-1 text-[14px] leading-tight text-slate-500">
+        <span className="flex items-start justify-between gap-1 text-[14px] leading-tight text-black">
           <span className="min-w-0">
             <span className="block break-words">{label}</span>
             {sub && <span className="block break-words text-[14px] leading-tight">{sub}</span>}
@@ -203,7 +203,7 @@ export default function WorkbookStats({ rows, cols }: { rows: StatRow[]; cols: S
     <div className="grid min-h-[72px] grid-cols-12 gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2.5 text-[14px] shadow-sm">
       {card('人数', String(stats.principalCount), 'bg-slate-50', 'text-slate-800')}
       <div className="flex min-w-0 flex-col rounded-lg border border-slate-100 bg-rose-50 px-2 py-1.5">
-        <span className="block break-words text-[14px] leading-tight text-slate-500">费用</span>
+        <span className="block break-words text-[14px] leading-tight text-black">费用</span>
         <input
           value={fee}
           onChange={e => setFee(e.target.value)}

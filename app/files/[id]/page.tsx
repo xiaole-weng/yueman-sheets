@@ -182,18 +182,19 @@ export default function FileDetailPage() {
     </div>
   )
 
+  // 当前登录用户信息：作为顶部那一行的一部分，与“正在查看”并排放置
+  const userBadge = (
+    <span className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-slate-900 via-blue-900 to-blue-700 px-4 py-1.5 text-white shadow-sm">
+      <span className="text-[14px] font-semibold tracking-wide">{meName || '用户'}</span>
+      <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[13px] text-blue-50">
+        {meRole === 'super_admin' ? '超级管理员' : meRole === 'admin' ? '管理员' : '普通用户'}
+      </span>
+    </span>
+  )
+
   return (
     <div className="p-4 space-y-3 text-[14px]">
-      <div className="w-full min-h-12 rounded-xl border border-blue-800/20 bg-gradient-to-r from-slate-900 via-blue-900 to-blue-700 text-white flex items-center px-5 py-3 shadow-md">
-        <span className="text-[14px] font-semibold tracking-wide">{meName || '用户'}</span>
-        <span className="ml-2 rounded-full bg-white/15 px-2.5 py-0.5 text-[14px] text-blue-50">
-          {meRole === 'super_admin' ? '超级管理员' : meRole === 'admin' ? '管理员' : '普通用户'}
-        </span>
-      </div>
-
-
       {file.parseStatus === 'parsing' && <div className="text-sm text-blue-600">正在解析…</div>}
-      {file.parseStatus === 'done' && <div className="text-sm text-green-600">解析完成</div>}
       {file.parseStatus === 'error' && <div className="text-sm text-red-600">解析失败：{file.parseError}</div>}
       {file.parseStatus === 'pending' && <div className="text-sm text-slate-500">等待解析…</div>}
       {!canEditFile && meId !== null && (
@@ -210,6 +211,7 @@ export default function FileDetailPage() {
           conditions={sheet.conditions || []}
           readOnly={!canEditFile}
           tabsSlot={tabsBar}
+          userSlot={userBadge}
         />
       )}
 

@@ -313,7 +313,7 @@ function payloadSignature(p: any) {
 }
 
 export function SheetTable({
-  sheetId, columns, conditions, readOnly, mode = 'sheet', pageId, tabsSlot,
+  sheetId, columns, conditions, readOnly, mode = 'sheet', pageId, tabsSlot, userSlot,
 }: {
   sheetId: number
   columns: Col[]
@@ -322,6 +322,8 @@ export function SheetTable({
   mode?: 'sheet' | 'page'
   pageId?: number
   tabsSlot?: ReactNode
+  // 顶部的当前登录用户信息，与“正在查看”放在同一行
+  userSlot?: ReactNode
 }) {
   const isPage = mode === 'page'
   const initialFilter = loadFilterCacheFromSession(sheetId)
@@ -3601,26 +3603,31 @@ export function SheetTable({
 
   return (
     <div ref={rootRef} className="space-y-2 outline-none" onKeyDown={handleKeyDown} tabIndex={-1}>
-      {viewers.length > 0 && (
-        <div className="flex items-center gap-2 flex-wrap rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-1.5 text-sm text-slate-700">
-          <span className="font-semibold text-slate-600">正在查看：</span>
-          {viewers.map(viewer => (
-            <span key={viewer.userId} className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5">
-              <span className={`w-1.5 h-1.5 rounded-full ${viewer.role === 'user' ? 'bg-green-500' : 'bg-blue-500'}`} />
-              <span className="font-medium">{viewer.role === 'super_admin' ? '管理员' : viewer.username}</span>
-              {viewer.role !== 'user' && viewer.role !== 'super_admin' && (
-                <span className="text-[11px] text-blue-600">（管理员）</span>
+      {(userSlot || viewers.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-1.5 text-sm text-slate-700">
+          {userSlot}
+          {viewers.length > 0 && (
+            <>
+              <span className="font-semibold text-slate-600">正在查看：</span>
+              {viewers.map(viewer => (
+                <span key={viewer.userId} className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5">
+                  <span className={`w-1.5 h-1.5 rounded-full ${viewer.role === 'user' ? 'bg-green-500' : 'bg-blue-500'}`} />
+                  <span className="font-medium">{viewer.role === 'super_admin' ? '管理员' : viewer.username}</span>
+                  {viewer.role !== 'user' && viewer.role !== 'super_admin' && (
+                    <span className="text-[11px] text-blue-600">（管理员）</span>
+                  )}
+                  {me?.id === viewer.userId && <span className="text-[11px] text-slate-400">我</span>}
+                </span>
+              ))}
+              {viewers.some(viewer => viewer.role !== 'user' && me?.role === 'user') && (
+                <span className="text-xs text-blue-600">管理员正在查看，筛选条件会自动同步</span>
               )}
-              {me?.id === viewer.userId && <span className="text-[11px] text-slate-400">我</span>}
-            </span>
-          ))}
-          {viewers.some(viewer => viewer.role !== 'user' && me?.role === 'user') && (
-            <span className="text-xs text-blue-600">管理员正在查看，筛选条件会自动同步</span>
+            </>
           )}
         </div>
       )}
       <div className={isPage ? '' : 'grid gap-3 lg:grid-cols-2'}>
-      <div className="order-2 flex items-center gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-white to-slate-50 px-4 py-3 shadow-sm">
+      <div className="order-1 flex items-center gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-white to-slate-50 px-4 py-3 shadow-sm">
         <div className="w-36 shrink-0">
           <div className="text-[14px] font-semibold text-slate-700 truncate">{formulaCol?.label || '单元格内容'}</div>
           <div className="mt-0.5 text-xs text-slate-400">查看或编辑完整内容</div>
@@ -3647,7 +3654,7 @@ export function SheetTable({
         />
       </div>
       {!isPage && (
-        <div className="order-1 flex flex-col justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
+        <div className="order-2 flex flex-col justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
           <div className="flex items-center gap-2 text-[13px]">
             <span className="font-semibold text-slate-700">密码生成器</span>
             <span className="text-slate-400">长度</span>
