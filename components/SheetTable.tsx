@@ -837,11 +837,21 @@ export function SheetTable({
       if (!existing || existing.rowIndex !== item.rowIndex) orderChanged = true
       // 本地刚粘贴/新建的临时行（负数 id）已经把内容显示在同一个行位置，
       // 这里直接用服务端的真实行替换掉它，否则同一行会短暂显示两次（看着像重复粘贴再闪掉）
+      let mergedTempData: Record<string, any> | null = null
       if (!existing) {
         for (const [tempId, tempRow] of byId) {
           if (tempId < 0 && tempRow.rowIndex === item.rowIndex) {
             // 沿用临时行的渲染 key，让这一行原地替换（不重建 DOM，不闪）
             replacedRenderKey = tempRow._renderKey ?? tempId
+            // 临时行里可能已经有本机刚输入、而服务端这份快照还没有的格子：
+            // 用服务端数据打底、本机内容覆盖，整行换掉会把这些输入弄丢（本机空、服务端有）
+            if (!tempRow.data?.__deleted) mergedTempData = tempRow.data
+            // “本机刚改过”的登记跟着换到真实行 id 上，后续推送才不会再把它覆盖掉
+            const tempEdited = localEditAtRef.current.get(tempId)
+            if (tempEdited) {
+              localEditAtRef.current.delete(tempId)
+              localEditAtRef.current.set(item.id, tempEdited)
+            }
             byId.delete(tempId)
             break
           }
@@ -849,7 +859,7 @@ export function SheetTable({
       }
       byId.set(item.id, existing
         ? { ...existing, data: item.data, version: item.version, rowIndex: item.rowIndex }
-        : { id: item.id, rowIndex: item.rowIndex, data: item.data, version: item.version, _renderKey: replacedRenderKey })
+        : { id: item.id, rowIndex: item.rowIndex, data: mergedTempData ? { ...item.data, ...mergedTempData } : item.data, version: item.version, _renderKey: replacedRenderKey })
     })
     if (!touched) return
     // 别人改动过的行，本机一律先“置顶显示”：即使当前有查找/筛选条件、这一行不匹配，
@@ -1390,7 +1400,10 @@ export function SheetTable({
           // 只在临时行里，只并 next.data 会把它们弄丢（本机丢、服务端有，就是两端内容不一致）。
           const tempNow = rowsRef.current.find(r => r.id === row.id)?.data ?? {}
           const existingRealNow = rowsRef.current.find(r => r.id === realRow.id)?.data ?? {}
-          const mergedData: any = { ...realRow.data, ...existingRealNow, ...tempNow, ...next.data }
+          // 顺序很重要：tempNow（临时行此刻的实时数据）必须放在最后。
+          // next.data 是本次保存“开始时”的整行快照，快速连打几格时它会比 tempNow 旧，
+          // 放在最后就会把建行期间后来输入的格子又盖回空值（本机丢、服务端有）。
+          const mergedData: any = { ...realRow.data, ...existingRealNow, ...next.data, ...tempNow }
           delete mergedData.__deleted
           realRow.data = mergedData
           // 去掉临时行；如果这条真实行已经在列表里（建行请求先返回过），就原地更新，
