@@ -444,6 +444,9 @@ export function SheetTable({
   const meRef = useRef<{ id: number; username: string; role: string } | null>(null)
   // 会话已经过期（接口返回 401）：为真时不再重建推送连接，避免每几秒打一次 401 刷满服务端日志
   const authDeadRef = useRef(false)
+  // 粘贴去重：同一次粘贴动作可能被多个事件入口（单元格输入框 / 容器 / 全局监听）重复触发，
+  // 新建行的情况下重复提交会让服务端真的插入两条一模一样的行 —— 界面上就是“粘贴出两行”
+  const lastPasteRef = useRef<{ sig: string; at: number }>({ sig: '', at: 0 })
   // 编辑中内容的推送节流
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
@@ -3117,6 +3120,19 @@ export function SheetTable({
       colStart = Math.min(rangeSel.colA, rangeSel.colB)
     }
 
+    // 这次粘贴会新建行（落在空白行或表格末尾）：1.5 秒内内容相同的重复触发只执行一次，
+    // 否则同一份内容会被提交两遍，服务端就真的多出一行，看起来像“粘贴出两行”
+    const createsRows = matrix.some((_, i) => {
+      const target = allRows[rowStart + i]
+      return !target || target._blank
+    })
+    if (createsRows) {
+      const sig = matrix.map(row => row.join('\t')).join('\n')
+      const last = lastPasteRef.current
+      if (last.sig === sig && Date.now() - last.at < 1500) return
+      lastPasteRef.current = { sig, at: Date.now() }
+    }
+
     const prev = rowsRef.current
     const undoItem = pushUndoSnapshot(prev)
 
@@ -3604,7 +3620,7 @@ export function SheetTable({
         </div>
       )}
       <div className={isPage ? '' : 'grid gap-3 lg:grid-cols-2'}>
-      <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-white to-slate-50 px-4 py-3 shadow-sm">
+      <div className="order-2 flex items-center gap-3 rounded-xl border border-slate-200 bg-gradient-to-r from-white to-slate-50 px-4 py-3 shadow-sm">
         <div className="w-36 shrink-0">
           <div className="text-[14px] font-semibold text-slate-700 truncate">{formulaCol?.label || '单元格内容'}</div>
           <div className="mt-0.5 text-xs text-slate-400">查看或编辑完整内容</div>
@@ -3631,7 +3647,7 @@ export function SheetTable({
         />
       </div>
       {!isPage && (
-        <div className="flex flex-col justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
+        <div className="order-1 flex flex-col justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
           <div className="flex items-center gap-2 text-[13px]">
             <span className="font-semibold text-slate-700">密码生成器</span>
             <span className="text-slate-400">长度</span>
