@@ -234,6 +234,8 @@ export default function FileDetailPage() {
             columns={parseColumns(page.columns) || defaultPageColumns}
             conditions={page.conditions || []}
             readOnly={!canEditFile}
+            tabsSlot={tabsBar}
+            userSlot={userBadge}
           />
         </div>
       )}
