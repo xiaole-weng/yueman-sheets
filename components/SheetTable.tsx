@@ -452,6 +452,9 @@ export function SheetTable({
   // 粘贴去重：同一次粘贴动作可能被多个事件入口（单元格输入框 / 容器 / 全局监听）重复触发，
   // 新建行的情况下重复提交会让服务端真的插入两条一模一样的行 —— 界面上就是“粘贴出两行”
   const lastPasteRef = useRef<{ sig: string; at: number }>({ sig: '', at: 0 })
+  // 空白行录入“锁”：刚建好行的 id → 失效时间戳。在这段时间内，即使这一行不匹配当前的
+  // 查找词/筛选条件也照样显示，避免“输入时闪一下就没了”（内容其实已经保存成功）。
+  const lockedRowsRef = useRef<Map<number, number>>(new Map())
   // 编辑中内容的推送节流
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // 组合期间缓存的内容（选中的单元格还没进入编辑时，组合发生在容器上）
@@ -1452,6 +1455,8 @@ export function SheetTable({
             s.add(realRow.id)
             return s
           })
+          // 这一行是自己刚录入的：60 秒内即使不匹配查找词/筛选条件也保持显示（录入锁）
+          lockedRowsRef.current.set(realRow.id, Date.now() + 60000)
           const undoItem = pushUndoSnapshot(prevSnapshot)
           // 只有用户还停在这一行时才更新选区；已经点了别的单元格就不要抢回来（否则会“跳到别的格”）
           if (selectedRowRef.current === row.id) {
@@ -1757,11 +1762,17 @@ export function SheetTable({
     // 查找关键字一变，上一轮留下的“优先显示”登记立即作废（这里同步判断，不依赖 effect，
     // 否则换名字后的第一帧还会把上一轮粘贴/编辑过的行闪出来）
     const pinsValid = pinsQueryRef.current === query
-    if (!pinsValid) pinsQueryRef.current = query
+    if (!pinsValid) {
+      pinsQueryRef.current = query
+      // 换了查找词：上一轮登记过的“刚录入行”立即作废，避免旧行被闪出来
+      lockedRowsRef.current.clear()
+    }
     let list = rows.filter(r => {
       if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
-      // 查找框里有名字时，“优先显示”名单一律不生效：只要不匹配这个名字就绝不显示，
-      // 彻底避免换名字时闪出上一轮粘贴/编辑过的行（正在编辑的那一行由下面的兜底逻辑保留）
+      // 本机刚录入并建好的行（60 秒内）在查找状态下也保留显示：
+      // 否则在查找框里填空白行时，行一建好就因为不匹配查找词被立刻收起，看起来就是“闪一下、内容没了”
+      const lockedUntil = lockedRowsRef.current.get(r.id)
+      if (lockedUntil && Date.now() < lockedUntil) return true
       if (query.trim()) return pass(r)
       return (pinsValid && pinnedIds.has(r.id)) || pass(r)
     })
@@ -4461,14 +4472,14 @@ export function SheetTable({
             <div className="border-b border-slate-100 px-3 pb-2 pt-1 text-[14px] font-semibold text-slate-700">
               {actionMenu.colKey ? cols.find(col => col.key === actionMenu.colKey)?.label || '单元格' : '整行操作'}
             </div>
-            <div className="mt-2 grid grid-cols-2 gap-2 text-[14px]">
-              <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>插入日期 {new Date().getMonth() + 1}/{new Date().getDate()}</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(6)}>下款日期+6</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(7)}>下款日期+7</button>}
-              {!readOnly && <button className="rounded-xl bg-slate-100 px-3 py-3 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
-              {!readOnly && <button className="rounded-xl bg-red-50 px-3 py-3 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除内容</button>}
-              {!readOnly && <button className="rounded-xl bg-blue-600 px-3 py-3 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改内容</button>}
+            <div className="mt-2 grid grid-cols-4 gap-1.5 text-[12px] leading-tight">
+              <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => { setActionMenu(null); copySelection() }}>复制</button>
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertTodayDate()}>插入日期 {new Date().getMonth() + 1}/{new Date().getDate()}</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(6)}>下款日期+6</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void insertLoanDateOffset(7)}>下款日期+7</button>}
+              {!readOnly && <button className="rounded-xl bg-slate-100 px-2 py-2 font-medium text-slate-700 active:bg-blue-100" onClick={() => void pasteFromActionMenu()}>粘贴</button>}
+              {!readOnly && <button className="rounded-xl bg-red-50 px-2 py-2 font-medium text-red-600 active:bg-red-100" onClick={clearFromActionMenu}>清除内容</button>}
+              {!readOnly && <button className="rounded-xl bg-blue-600 px-2 py-2 font-medium text-white active:bg-blue-700" onClick={openMobileEditor}>修改内容</button>}
             </div>
             <button className="mt-2 w-full rounded-lg py-1.5 text-xs text-slate-400" onClick={() => setActionMenu(null)}>取消</button>
           </div>
