@@ -658,7 +658,15 @@ export function SheetTable({
             if (old && old.rowIndex === item.rowIndex && old.version === item.version) return old
             return item
           })
-          updateRows(merged)
+          // 正在录入的空白行（负数临时行）服务端还没有这一行：整表刷新绝不能把它丢掉，
+          // 否则“空白行刚打的内容闪一下就没了”。这里把它锁住原样保留（服务端已有同号真实行时才丢弃）。
+          const realIndexes = new Set(all.map(item => item.rowIndex))
+          const localTemps = rowsRef.current.filter(r =>
+            r.id < 0 && !r.data?.__deleted && !realIndexes.has(r.rowIndex))
+          const finalRows = localTemps.length
+            ? merged.concat(localTemps).sort((a, b) => a.rowIndex - b.rowIndex)
+            : merged
+          updateRows(finalRows)
         }
       }
     } finally {
@@ -1639,6 +1647,9 @@ export function SheetTable({
   // 统一筛选判定；skipKey 用于“该列自身筛选不参与”的场景
   function passesFilters(r: Row, skipKey?: string) {
     if (r.data.__deleted || r.data.__summary || r.data.__empty) return false
+    // 正在录入的空白行（负数临时行）不受查找/筛选条件影响，始终显示：
+    // 否则在查找或筛选状态下填这一行时，内容一不符合条件行就被收起，看起来就是“闪一下、内容没了”
+    if (r.id < 0) return true
     if (query && !cols.some(c => String(r.data[c.key] ?? '').toLowerCase().includes(query.toLowerCase()))) return false
     for (const [k, text] of Object.entries(filterQuery)) {
       if (k === skipKey) continue
