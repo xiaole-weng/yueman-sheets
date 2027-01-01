@@ -455,6 +455,8 @@ export function SheetTable({
   // 粘贴正在新建的行号：这些行号上的服务端新行就是本次粘贴建出来的，
   // 实时推送先到时也要按“本机的这一笔”认领，不能因为内容比对不上就让临时行和真实行同时留着（重复一行）
   const pasteCreatingRef = useRef<Set<number>>(new Set())
+  // 粘贴是否正在执行：防止同一次粘贴被两个入口各跑一遍，把整段内容提交两次
+  const pasteBusyRef = useRef(false)
   // 空白行录入“锁”：刚建好行的 id → 失效时间戳。在这段时间内，即使这一行不匹配当前的
   // 查找词/筛选条件也照样显示，避免“输入时闪一下就没了”（内容其实已经保存成功）。
   const lockedRowsRef = useRef<Map<number, number>>(new Map())
@@ -1614,6 +1616,9 @@ export function SheetTable({
       // 只提交“这一格”的改动（colKey/value），由服务端合并到最新行数据里。
       // 之前提交整行的旧快照，同一行连续快速编辑多个单元格时，先发的请求会把后改的格子覆盖掉，
       // 表现为“有的单元格有内容、有的没保存”。
+      // 粘贴新建、还没换成真实行的临时行：服务端没有这个负数 id，直接 PATCH 一定失败。
+      // 先只落到本地，粘贴回包把临时行换成真实行时会把这几格的差异补写到服务端。
+      if (row.id < 0) return
       let res = await fetch(`/api/rows/${row.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -3325,7 +3330,16 @@ export function SheetTable({
     }
   }
 
+  // 粘贴互斥锁：同一次 Ctrl+V 可能被容器 onPaste 与全局 paste 监听各触发一次，
+  // 多行粘贴耗时较长时两次都会跑完，于是就“44 行又自动粘贴到下一行”多出一整段。
+  // 只要上一次粘贴还没跑完，后面的触发一律忽略。
   async function pasteAtSelection(externalText?: string) {
+    if (readOnly || pasteBusyRef.current) return
+    pasteBusyRef.current = true
+    try { await doPaste(externalText) } finally { pasteBusyRef.current = false }
+  }
+
+  async function doPaste(externalText?: string) {
     if (readOnly) return
     // 选区一律以 ref 为准：按钮/快捷键触发的粘贴不会用到上一帧的旧选区，不会写到别的行
     const curRowId = selectedRowRef.current
@@ -3380,7 +3394,7 @@ export function SheetTable({
     if (createsRows) {
       const sig = matrix.map(row => row.join('\t')).join('\n')
       const last = lastPasteRef.current
-      if (last.sig === sig && Date.now() - last.at < 1500) return
+      if (last.sig === sig && Date.now() - last.at < 4000) return
       lastPasteRef.current = { sig, at: Date.now() }
     }
 
@@ -3463,7 +3477,24 @@ export function SheetTable({
         const saved = savedRows[index] || savedRows.find(r => r && r.rowIndex === item.rowIndex && !usedRealIds.has(r.id))
         if (!saved) return
         usedRealIds.add(saved.id)
-        replacements.set(item.tempId, saved)
+        // 回包到达前用户已经在临时行里补填了格子：把临时行此刻的数据并进真实行，
+        // 否则这几格只在本机临时行里，临时行一被替换就丢了（看起来像“输入的内容回弹”）
+        const diffKeys = cols.filter(c =>
+          String(rowsRef.current.find(r => r.id === item.tempId)?.data?.[c.key] ?? '') !==
+          String((saved.data as any)?.[c.key] ?? ''))
+        const tempNow = rowsRef.current.find(r => r.id === item.tempId)?.data
+        const mergedSaved: Row = tempNow && diffKeys.length
+          ? { ...saved, data: { ...saved.data, ...tempNow } }
+          : saved
+        if (tempNow && diffKeys.length) {
+          const patchData = { ...mergedSaved.data }
+          void fetch(`/api/rows/${saved.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data: patchData }),
+          }).catch(() => {})
+        }
+        replacements.set(item.tempId, mergedSaved)
         // 粘贴时新建的临时行换成真实行：格子锁跟着迁过去
         migrateLocalCells(item.tempId, saved.id)
       })
