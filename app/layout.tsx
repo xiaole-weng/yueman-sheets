@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { getSession, registrationOpen } from '@/lib/auth'
 import SidebarNav from '@/components/SidebarNav'
 import SidebarProfile from '@/components/SidebarProfile'
-import TabSessionGuard from '@/components/TabSessionGuard'
+import SessionKeepAlive from '@/components/SessionKeepAlive'
 import AnnouncementGate from '@/components/AnnouncementGate'
 import OnlineHeartbeat from '@/components/OnlineHeartbeat'
 import { prisma } from '@/lib/db'
@@ -51,7 +51,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="zh-CN">
       <body className="min-h-screen bg-slate-100 text-slate-900">
-        <TabSessionGuard />
+        <SessionKeepAlive />
         <OnlineHeartbeat />
         <AnnouncementGate role={user.role} />
         <div className="flex min-h-screen">
