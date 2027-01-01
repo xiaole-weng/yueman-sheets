@@ -5,8 +5,8 @@ import { SignJWT } from 'jose'
 const secret = new TextEncoder().encode(process.env.JWT_SECRET || 'dev-secret')
 
 const TARGETS: Record<string, string> = {
-  log: 'https://yueman-2026.fly.dev/sso',
-  fee: 'https://yueman2026.fly.dev/sso',
+  log: 'https://a.2026yd.com/sso',
+  fee: 'https://aa.2026yd.com/sso',
 }
 
 export async function GET(req: NextRequest) {
