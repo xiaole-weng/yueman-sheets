@@ -976,6 +976,13 @@ export function SheetTable({
         }
       }
       const finalData = mergedTempData ? { ...incomingData, ...mergedTempData } : incomingData
+      // 同一个行号在本机已经有一条真实行了：说明服务端把同一条新建行建了两遍
+      // （粘贴/新建时偶发），这里直接忽略后到的那条，否则同一位置会闪出两条一样的内容
+      if (!existing && replacedRenderKey === undefined && !ownNewIds.has(item.id)) {
+        const dup = Array.from(byId.values()).find(r =>
+          r.id > 0 && !r._blank && r.rowIndex === item.rowIndex && !r.data?.__deleted)
+        if (dup) return
+      }
       byId.set(item.id, existing
         ? { ...existing, data: finalData, version: item.version, rowIndex: item.rowIndex }
         : { id: item.id, rowIndex: item.rowIndex, data: finalData, version: item.version, _renderKey: replacedRenderKey })
