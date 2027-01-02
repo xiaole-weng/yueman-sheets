@@ -42,6 +42,9 @@ const filterCache = new Map<number, FilterState>()
 const undoCache = new Map<number, UndoItem[]>()
 const redoCache = new Map<number, UndoItem[]>()
 const colsCache = new Map<number, Col[]>()
+// 每个工作表“已经应用过的视图时间戳”，跨标签切换（组件重新挂载）保留：
+// 否则切回来时会把服务端里上一次的查找/筛选再应用一遍，刚输入的新查找词会被回弹成上一次的内容
+const viewStampCache = new Map<number, number>()
 
 function isEditableTarget() {
   const el = document.activeElement as HTMLElement | null
@@ -420,7 +423,7 @@ export function SheetTable({
   const [actionMenu, setActionMenu] = useState<{ x: number; y: number; rowId: number; colKey: string | null } | null>(null)
   const [mobileEdit, setMobileEdit] = useState<{ rowId: number; colKey: string | null; drafts: Record<string, string> } | null>(null)
 
-  const appliedViewRef = useRef(0)
+  const appliedViewRef = useRef(viewStampCache.get(sheetId) || 0)
   const appliedViewSigRef = useRef('')
   const localViewAtRef = useRef(0)
   // 本地刚改筛选时先挂起远端视图，避免直接把别人的筛选丢掉
@@ -855,9 +858,11 @@ export function SheetTable({
     const sig = payloadSignature(state.payload)
     if (sig === appliedViewSigRef.current) {
       appliedViewRef.current = updatedAt
+      viewStampCache.set(sheetId, updatedAt)
       return
     }
     appliedViewRef.current = updatedAt
+    viewStampCache.set(sheetId, updatedAt)
     appliedViewSigRef.current = sig
     applyRemoteView(state.payload)
   }
@@ -1290,7 +1295,10 @@ export function SheetTable({
           // 一律忽略，否则查找框会回弹成上一次查找的内容
           const data = await res.json().catch(() => null)
           const at = Number(data?.updatedAt) || 0
-          if (at > appliedViewRef.current) appliedViewRef.current = at
+          if (at > appliedViewRef.current) {
+            appliedViewRef.current = at
+            viewStampCache.set(sheetId, at)
+          }
           if (pendingViewRef.current && pendingViewRef.current.updatedAt <= appliedViewRef.current) {
             pendingViewRef.current = null
           }
