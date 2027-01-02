@@ -1280,9 +1280,20 @@ export function SheetTable({
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body,
-        }).then(res => {
-          // 推送失败（网络抖动/机器重启）时重试一次，避免对方的筛选永远收不到
-          if (!res.ok && retry > 0) window.setTimeout(() => send(retry - 1), 800)
+        }).then(async res => {
+          if (!res.ok) {
+            // 推送失败（网络抖动/机器重启）时重试一次，避免对方的筛选永远收不到
+            if (retry > 0) window.setTimeout(() => send(retry - 1), 800)
+            return
+          }
+          // 记住自己这次推送在服务端的时间戳：比它更旧的视图回推（包括延后重试的旧筛选）
+          // 一律忽略，否则查找框会回弹成上一次查找的内容
+          const data = await res.json().catch(() => null)
+          const at = Number(data?.updatedAt) || 0
+          if (at > appliedViewRef.current) appliedViewRef.current = at
+          if (pendingViewRef.current && pendingViewRef.current.updatedAt <= appliedViewRef.current) {
+            pendingViewRef.current = null
+          }
         }).catch(() => {
           if (retry > 0) window.setTimeout(() => send(retry - 1), 800)
         })
@@ -4220,8 +4231,8 @@ export function SheetTable({
                         {openCol === c.key && (
                           <div className="sheet-filter-panel absolute left-0 top-full z-50 bg-white text-black border border-black rounded shadow p-2 w-72 max-h-96 overflow-auto">
                             <div className="flex gap-2 text-xs border-b border-black pb-1 mb-2">
-                              <button onClick={() => setSortCol(c.key)} className="text-blue-600">升序</button>
-                              <button onClick={() => setSortDir('desc')} className="text-blue-600">降序</button>
+                              <button onClick={() => { setSortCol(c.key); setSortDir('asc') }} className="text-blue-600">升序</button>
+                              <button onClick={() => { setSortCol(c.key); setSortDir('desc') }} className="text-blue-600">降序</button>
                               <button onClick={() => { setSortCol(null); setSortDir('asc') }} className="text-blue-600">颜色排序</button>
                             </div>
                             <div className="flex gap-2 text-xs border-b border-black pb-1 mb-2">
