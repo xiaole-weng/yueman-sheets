@@ -899,7 +899,7 @@ export function SheetTable({
   function queueRemoteChanges(changed: any[]) {
     if (!changed.length) return
     // 本机正在单元格里打字时先缓存远端改动，打完这一格再应用，避免打字过程被整表重渲染打断
-    if (editingCellRef.current) {
+    if (editingCellRef.current || pasteBusyRef.current || pasteCreatingRef.current.size) {
       pendingRemoteRef.current.push(...changed)
       window.setTimeout(flushPendingRemote, 400)
       return
@@ -912,6 +912,8 @@ export function SheetTable({
     const beforeIds = new Set(rowsRef.current.map(row => row.id))
     const byId = new Map(rowsRef.current.map(row => [row.id, row]))
     let touched = false
+    // 本机自己粘贴/新建出来的行（服务端回推时替换掉的临时行）：它们不算“别人新录入的行”
+    const ownNewIds = new Set<number>()
     // 只有行位置真的变了才需要重排序，否则保持原顺序（上万行时省掉每次排序）
     let orderChanged = false
     changed.forEach(item => {
@@ -961,6 +963,9 @@ export function SheetTable({
               localEditAtRef.current.set(item.id, tempEdited)
             }
             migrateLocalCells(tempId, item.id)
+            ownNewIds.add(item.id)
+            // 之前在临时行阶段可能已经被当成“别人新录入的行”置顶过，这里一并撤掉，避免它 60 秒后又闪掉
+            remoteNewRowsRef.current.delete(item.id)
             byId.delete(tempId)
             // 同一行号上残留的其它临时行（重复粘贴产生的）一起清掉，避免同一行显示两遍
             byId.forEach((other, otherId) => {
@@ -1000,6 +1005,13 @@ export function SheetTable({
       // 别人刚新录入的行（本机之前没有这一行）：不管当前查找/筛选条件是否匹配都要显示出来，
       // 否则用户刚填的一行在管理员那边永远看不到，看起来就是“没有同步、闪一下就没了”
       if (!beforeIds.has(id)) {
+        // 本机自己粘贴/新建的行不能按“别人新录入的行”临时置顶 60 秒：
+        // 否则它会先被强行插进当前查找/筛选结果里，60 秒置顶失效后又“闪掉”，
+        // 看起来就是“时不时多出一行、过一会又消失”
+        if (ownNewIds.has(id) || pasteCreatingRef.current.has(Number(item?.rowIndex))) {
+          remoteNewRowsRef.current.delete(id)
+          return
+        }
         pinIds.push(id)
         remoteNewRowsRef.current.set(id, remoteNewUntil)
         return
@@ -3476,6 +3488,8 @@ export function SheetTable({
       })
     })
 
+    // 本次粘贴新建出来的真实行 id：收尾时用来清理“行号被服务端改掉、没配上的临时行”
+    const createdRealIds = new Set<number>()
     const queue = chunk(payload, 100).map(batch => async () => {
       const res = await fetch('/api/rows/batch', {
         method: 'POST',
@@ -3496,6 +3510,7 @@ export function SheetTable({
         const saved = savedRows[index] || savedRows.find(r => r && r.rowIndex === item.rowIndex && !usedRealIds.has(r.id))
         if (!saved) return
         usedRealIds.add(saved.id)
+        createdRealIds.add(saved.id)
         // 回包到达前用户已经在临时行里补填了格子：把临时行此刻的数据并进真实行，
         // 否则这几格只在本机临时行里，临时行一被替换就丢了（看起来像“输入的内容回弹”）
         const diffKeys = cols.filter(c =>
@@ -3548,13 +3563,24 @@ export function SheetTable({
       }
     })).then(() => {
       pasteRowIndexes.forEach(idx => pasteCreatingRef.current.delete(idx))
+      // 先把粘贴期间挂起的远端改动补上（这时候临时行已经换成真实行，不会再多插一条）
+      flushPendingRemote()
       // 收尾：粘贴新建的临时行如果服务端已经有同内容真实行（回包映射漏了/被实时推送先替换），
       // 把残留的临时行清掉，否则界面上会多出重复的一行
       const list = rowsRef.current
       const realIndexes = new Set(list.filter(r => r.id > 0 && !r._blank).map(r => r.rowIndex))
-      const cleaned = list.filter(r =>
-        !(r.id < 0 && !r._blank && !r.data?.__deleted &&
-          realIndexes.has(r.rowIndex)))
+      const realRows = list.filter(r => r.id > 0 && !r._blank && !r.data?.__deleted)
+      const usedReal = new Set<number>()
+      const cleaned = list.filter(r => {
+        if (!(r.id < 0 && !r._blank && !r.data?.__deleted)) return true
+        if (realIndexes.has(r.rowIndex)) return false
+        // 服务端把行号改掉时上面按行号配不上，这里再按“内容一致”一对一配一次，
+        // 免得这条临时行一直挂在界面上（过一阵才被整表刷新清掉，看着像闪一下又多一行）
+        const matched = realRows.find(real => !usedReal.has(real.id) && sameRowContent(r, real))
+        if (!matched) return true
+        usedReal.add(matched.id)
+        return false
+      })
       if (cleaned.length !== list.length) updateRows(cleaned)
       return logSheetHistory('paste', prev, rowsRef.current, affected, undoItem)
     }).catch((e: any) => {
